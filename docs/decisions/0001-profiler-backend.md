@@ -44,7 +44,8 @@ Sampling: `-d 5 -r 100` unless stated. Machine: macOS arm64 (Apple Silicon).
 - uv-managed CPython (python-build-standalone) 3.15.0rc2: `asyncio ps`
   lists task IDs, names, coroutine stacks and awaiter chains.
   `--async-aware --async-mode all` error rate 0.00%.
-- uv-managed CPython 3.15.3: [PENDING: asyncio ps result].
+- uv-managed CPython 3.15.3: `asyncio ps` lists tid, task id, task name,
+  coroutine stack and awaiter chain. Verified Day 2 (2026-12-13).
 
 ### Thread sampling
 - Attach and `dump` work without restarting the target.
@@ -85,6 +86,44 @@ Sampling: `-d 5 -r 100` unless stated. Machine: macOS arm64 (Apple Silicon).
 - Collapsed output contains absolute paths (`/Users/...`); redact before
   sharing (design section 11).
 
+### Day 2 attach verification (2026-12-13, macOS arm64, uv CPython 3.15.3)
+
+Implemented in `src/tachyonpulse/sampler/preflight.py`, tested in
+`tests/test_preflight.py`.
+
+- On macOS `RemoteUnwinder(pid)` raises `PermissionError` for a PID that
+  does not exist, the same as for an unreadable one. Existence is checked
+  first with `os.kill(pid, 0)` (same approach as Tachyon's
+  `_is_process_running`). After a `PermissionError` the check is repeated,
+  so a target that exits mid-attach reports `TARGET_NOT_FOUND`.
+- `_remote_debugging.is_python_process()` returns `False` for every PID
+  when unprivileged, including real Python processes. Not used.
+- A non-Python target raises `RuntimeError`, mapped to
+  `UNSUPPORTED_CAPABILITY`.
+- `get_all_awaited_by()` returning an empty list means async is supported
+  with no tasks; only an exception means unsupported.
+
+| Target | Privilege | Result |
+|---|---|---|
+| uv Python 3.15.3, asyncio loop | user | `ATTACH_DENIED` |
+| uv Python 3.15.3, asyncio loop | root | thread_stacks, async_stacks true |
+| `/bin/sleep` (Apple platform binary, SIP) | root | `ATTACH_DENIED` |
+| copy of `/bin/sleep`, ad-hoc re-signed | root | killed by kernel (arm64e) before attach: `TARGET_NOT_FOUND` |
+| own C binary (arm64, ad-hoc, not hardened) | root | `UNSUPPORTED_CAPABILITY` |
+| PID 999999 | root | `TARGET_NOT_FOUND` |
+
+- On macOS `ATTACH_DENIED` has three causes: not root, SIP-protected
+  target, hardened-runtime target. The user-facing message stays
+  "Target cannot be read"; raw backend text is never exposed.
+- `asyncio ps` task id is a memory address (e.g. `0x10aa914f0`), which may
+  be reused after garbage collection. `task_identity` stays false until P2
+  verifies stability.
+- Linux not verified. Needs `CAP_SYS_PTRACE` or a suitable
+  `/proc/sys/kernel/yama/ptrace_scope`.
+
+Go/no-go: **Go** for macOS development with `sudo`. Linux attach and the
+product privilege model (API must not run as root) remain open.
+
 ## Decision
 
 1. Pin uv-managed python-build-standalone CPython 3.15.3 for all
@@ -104,7 +143,9 @@ Sampling: `-d 5 -r 100` unless stated. Machine: macOS arm64 (Apple Silicon).
   `_remote_debugging.RemoteUnwinder` (per-sample, own monotonic
   timestamps, thread status flags; private API, pinned build required).
   Decide with P2 by Day 3.
-- Linux verification on the pinned build, including permissions.
+- Linux verification on the pinned build, including permissions
+  (macOS verified Day 2).
+- Task id stability (memory-address ids) — P2.
 - `--blocking` vs ~25% thread-mode read errors: measure overhead in the
   Day 9 audit. Errors map to `dropped_sample_count`.
 - Why the running task is absent from the async view; whether the
@@ -122,5 +163,3 @@ Sampling: `-d 5 -r 100` unless stated. Machine: macOS arm64 (Apple Silicon).
 - The sampler adapter depends on CPython internals tied to the pinned
   build; upgrading Python requires repeating this spike.
 
-If your 3.15.3 asyncio ps test lists tasks, replace the [PENDING ...] line with:
-- uv-managed CPython 3.15.3: asyncio ps lists tasks and awaiter chains. Verified.
