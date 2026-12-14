@@ -1,15 +1,17 @@
 # Flamegraph Study - Day 1
 
-## Flamegraph kya hai?
-- X-axis = Time, jitni chaudi patti utna zyada time
-- Y-axis = Call Stack, upar wala function neeche wale ko call karta hai
+## What is a Flamegraph?
+- X-axis = Time, wider bar means more time spent
+- Y-axis = Call Stack, the function on top calls the function below it
+- Colour does not mean time, it is only used to differentiate functions
 
-## TachyonPulse me kaise use hoga?
-- Sampler har 2 sec me samples bhejega
-- Frontend ko D3.js se live flamegraph banana hai
-- Blocker function ko Red colour se highlight karna hai
+## How will it be used in TachyonPulse?
+- Sampler will send samples every 2 seconds
+- Frontend will build a live flamegraph using D3.js
+- Blocker function will be highlighted in Red colour
+- In Differential view, 2 flamegraphs will be compared
 
 ## Tools
 - React + Vite for UI
 - D3.js for Flamegraph rendering
-- WebSocket / Polling for live updates
+- WebSocket / Polling for live updates (every 2 sec)
