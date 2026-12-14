@@ -124,6 +124,51 @@ Implemented in `src/tachyonpulse/sampler/preflight.py`, tested in
 Go/no-go: **Go** for macOS development with `sudo`. Linux attach and the
 product privilege model (API must not run as root) remain open.
 
+### Day 3 capture verification (2026-12-14, macOS arm64, uv CPython 3.15.3)
+
+Implemented in `src/tachyonpulse/sampler/parser.py` (raw -> `StackSample`)
+and `src/tachyonpulse/sampler/tachyon.py` (sampling loop), tested in
+`tests/test_parser.py` and `tests/test_tachyon.py`. Thread stacks only;
+task stacks wait for P2's await-chain normalization.
+
+- Raw source: `RemoteUnwinder.get_stack_trace()` called directly, not
+  gecko. One read per tick, timestamped with our own `time.monotonic_ns()`,
+  no subprocess and no file format to parse. Result shape:
+  `InterpreterInfo(interpreter_id, threads)` ->
+  `ThreadInfo(thread_id, status, frame_info)` ->
+  `FrameInfo(filename, location, funcname, opcode)`. Frames are leaf
+  first; the parser reverses them. `location` is `None` for synthetic
+  frames (GC, native).
+- `RemoteUnwinder(pid)` without options reads only one thread.
+  `all_threads=True` is required (1 vs 2 threads on a self-attach and on
+  the smoke target). Guarded by `test_default_factory_reads_all_threads`.
+- Self-attach (`os.getpid()`) works without root on macOS, so that test
+  runs in normal pytest.
+- Smoke target: main thread running an asyncio loop with a synchronous
+  50 ms `hidden_blocker` every 150 ms, plus a CPU-bound worker thread.
+  Run: `sudo .venv/bin/python -m tachyonpulse.sampler.tachyon PID 5`.
+
+| Run | Ticks | Rate | Threads | Dropped | Notes |
+|---|---|---|---|---|---|
+| default unwinder, 5 s | 500 | 99.82 Hz | 1 | 0 (0%) | worker thread missing |
+| `all_threads=True`, 5 s | 500 | 99.97 Hz | 2 | 107 (21.4%) | 786 records |
+| `all_threads=True`, target killed at 2 s | 198 | 99.95 Hz | 2 | 45 (22.7%) | `target_exited=True` |
+
+- `hidden_blocker` was the leaf in 137 of 393 main-thread records (35%;
+  expected about 33%). The worker thread was in `cpu_worker` in every
+  successful tick.
+- Read errors appear only with more than one thread (0% vs 21.4%): they
+  come from reading a thread that is running, not from the build. A tick
+  is all or nothing: one failed thread loses that tick's records for every
+  thread. Errors map to `dropped_sample_count`; more busy threads mean more
+  drops.
+- `os.kill(pid, 0)` succeeds on a zombie, so about 2 ticks are counted as
+  dropped after the target dies and before its parent reaps it. To be
+  closed by the planned PID and start-time identity check.
+- The loop uses fixed deadlines without catch-up bursts; a late tick
+  lowers the effective rate instead. It is a lazy generator, so a slow
+  consumer also lowers the rate until the Day 8 bounded buffer.
+
 ## Decision
 
 1. Pin uv-managed python-build-standalone CPython 3.15.3 for all
@@ -135,19 +180,24 @@ product privilege model (API must not run as root) remain open.
 3. Await chains are taken from the backend; no reconstruction in P2's module.
 4. `CaptureConfig` validation stays backend-agnostic; mode/async
    incompatibility is rejected by the sampler adapter as
-   422 UNSUPPORTED_CAPABILITY without spawning a profiler.
+   422 UNSUPPORTED_CAPABILITY before any sampling.
+5. The sampler reads `_remote_debugging.RemoteUnwinder` directly, opened
+   with `all_threads=True` (Day 3). Gecko and Tachyon subprocesses are not
+   used.
 
-## Open questions (Day 2 go/no-go)
+## Open questions
 
-- Raw source for the adapter: gecko output vs direct
-  `_remote_debugging.RemoteUnwinder` (per-sample, own monotonic
-  timestamps, thread status flags; private API, pinned build required).
-  Decide with P2 by Day 3.
+- cpu mode: pass `mode=` to `RemoteUnwinder` and verify it; currently
+  only the cpu+async combination is rejected.
+- Task stacks in the sampler (`get_async_stack_trace` /
+  `get_all_awaited_by`) once P2's normalization exists.
 - Linux verification on the pinned build, including permissions
   (macOS verified Day 2).
 - Task id stability (memory-address ids) — P2.
-- `--blocking` vs ~25% thread-mode read errors: measure overhead in the
-  Day 9 audit. Errors map to `dropped_sample_count`.
+- ~21-25% read errors with multiple threads: measure drop rate against
+  thread count and overhead in the Day 9 audit (Tachyon's `--blocking`
+  lowers errors but pauses the target). Errors map to
+  `dropped_sample_count`.
 - Why the running task is absent from the async view; whether the
   analyzer combines thread view (culprit) and task view (victims) as
   evidence. Profiles must still never mix both views.
@@ -162,4 +212,8 @@ product privilege model (API must not run as root) remain open.
   the product is unresolved.
 - The sampler adapter depends on CPython internals tied to the pinned
   build; upgrading Python requires repeating this spike.
+  `test_real_backend_types_parse` fails if the result types change.
+- design.md section 3 describes `sampler/tachyon.py` as managing a
+  subprocess lifecycle; with decision 5 there is no subprocess, and the
+  design doc needs the same correction.
 

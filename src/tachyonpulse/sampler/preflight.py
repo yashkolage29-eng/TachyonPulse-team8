@@ -33,7 +33,7 @@ def target_exists(pid: int) -> bool:
 
 def _default_factory(pid: int) -> Any:
     import _remote_debugging        #private CPython API, pinned to 3.15.3
-    return _remote_debugging.RemoteUnwinder(pid)
+    return _remote_debugging.RemoteUnwinder(pid, all_threads=True) # by default it only reads one thread
 
 def open_unwinder(pid: int, factory: Callable[[int], Any] = _default_factory) -> Any:
     if not target_exists(pid):
