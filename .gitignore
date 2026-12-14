@@ -2,7 +2,10 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-node_modules/
 artifacts/
+node_modules/
+dashboard/dist/
 .env
 .env.*
+.DS_Store
+.remember/
