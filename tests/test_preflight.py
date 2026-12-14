@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+import threading 
 
 import pytest
 
@@ -177,3 +178,22 @@ def test_real_attach_and_probe_as_root(async_target):
     caps = probe_capabilities(open_unwinder(async_target))
     assert caps.thread_stacks is True
     assert caps.async_stacks is True
+
+def test_default_factory_reads_all_threads():
+    """Day 3: RemoteUnwinder(pid) without all_threads reads only one thread."""
+    pytest.importorskip("_remote_debugging")
+    stop = threading.Event()
+
+    def spin():
+        while not stop.is_set():
+            sum(i for i in range(1000))
+
+    worker = threading.Thread(target=spin, daemon=True)
+    worker.start()
+    try:
+        unwinder = pf._default_factory(os.getpid())
+        threads = sum(len(i.threads) for i in unwinder.get_stack_trace())
+        assert threads >= 2
+    finally:
+        stop.set()
+        worker.join()
