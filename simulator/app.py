@@ -9,6 +9,7 @@ Never deploy this app: some routes exist to misbehave on purpose.
 import os
 
 from fastapi import FastAPI
+from simulator import workloads
 
 app = FastAPI(title="TachyonPulse target simulator")
 
@@ -18,6 +19,9 @@ async def health() -> dict[str, object]:
     # pid lets the operator attach the sampler without hunting with ps.
     return {"status": "ok", "pid": os.getpid()}
 
+@app.get("/normal")
+async def normal() -> dict[str, str]:
+    return await workloads.normal_request()
 
 def main() -> None:
     import uvicorn

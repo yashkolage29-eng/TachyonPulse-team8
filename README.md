@@ -16,4 +16,5 @@ A local-only FastAPI app for the profiler to attach to. It listens on `127.0.0.1
 ```sh
 uv run python -m simulator.app
 curl 127.0.0.1:8001/health   # {"status":"ok","pid":<pid to attach to>}
+curl 127.0.0.1:8001/normal
 ```
