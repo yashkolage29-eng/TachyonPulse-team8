@@ -98,39 +98,3 @@ def sample_threads(
     finally:
         # Runs on normal end, early stop, gen.close() and exceptions.
         stats.finished_ns = clock()
-
-if __name__ == "__main__":
-    # Manual smoke run (needs sudo on macOS). Replaced by the Day 4 CLI.
-    import sys
-    from collections import Counter
-
-    from tachyonpulse.sampler.preflight import open_unwinder
-
-    pid = int(sys.argv[1])
-    duration_s = int(sys.argv[2]) if len(sys.argv) > 2 else 5
-    config = CaptureConfig(pid=pid, duration_s=duration_s, include_async=False)
-    stats = CaptureStats()
-    per_thread: Counter[str] = Counter()
-    leaves: Counter[str] = Counter()
-    expected_index = 0
-    try:
-        unwinder = open_unwinder(pid)
-        for s in sample_threads(unwinder, config, "smoke", threading.Event(), stats):
-            assert s.sample_index == expected_index, "index gap"
-            expected_index += 1
-            per_thread[s.thread_id] += 1
-            leaf = s.frames[-1]
-            leaves[f"{leaf.function_name}:{leaf.line_number}"] += 1
-    except AttachError as err:
-        print(f"{err.detail.code}: {err.detail.message}")
-        sys.exit(1)
-
-    print(f"ticks={stats.ticks} dropped={stats.dropped} "
-          f"drop_rate={stats.dropped / max(stats.ticks, 1):.1%} "
-          f"effective_rate_hz={stats.effective_rate_hz or 0:.2f} "
-          f"records={expected_index} target_exited={stats.target_exited}")
-    print("records per thread:", dict(per_thread))
-    print("top leaf frames:")
-    for name, count in leaves.most_common(8):
-        print(f"  {count:5d}  {name}")
-
