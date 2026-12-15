@@ -1,0 +1,144 @@
+"""Tests for the sampling loop. Owner: P1. No root, no real waiting."""
+
+import os
+import threading
+from types import SimpleNamespace as NS
+
+import pytest
+
+import tachyonpulse.sampler.tachyon as tachyon
+from tachyonpulse.contracts import CaptureConfig
+from tachyonpulse.sampler.preflight import AttachError
+from tachyonpulse.sampler.tachyon import NS_PER_S, CaptureStats, sample_threads
+
+
+def raw_tick(*thread_ids):
+    """One get_stack_trace() result: one interpreter, one frame per thread."""
+    frame = NS(funcname="work", filename="app.py", location=NS(lineno=1))
+    return [NS(interpreter_id=0, threads=[
+        NS(thread_id=tid, status=0, frame_info=[frame]) for tid in thread_ids
+    ])]
+
+
+class FakeUnwinder:
+    """Plays a script of results; an exception item is raised instead."""
+
+    def __init__(self, script, stop_event=None, stop_after=None):
+        self.script = list(script)
+        self.stop_event = stop_event
+        self.stop_after = stop_after
+        self.calls = 0
+
+    def get_stack_trace(self):
+        item = self.script[self.calls % len(self.script)]
+        self.calls += 1
+        if self.stop_after is not None and self.calls >= self.stop_after:
+            self.stop_event.set()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+class FakeClock:
+    """Advances a fixed step on every call, so waits are ~0 seconds."""
+
+    def __init__(self, step_ns):
+        self.now = 0
+        self.step_ns = step_ns
+
+    def __call__(self):
+        self.now += self.step_ns
+        return self.now
+
+
+def run(unwinder, stop, config=None, clock=None):
+    config = config or CaptureConfig(pid=os.getpid())
+    stats = CaptureStats()
+    clock = clock or FakeClock(NS_PER_S // config.sample_rate_hz)
+    samples = list(sample_threads(unwinder, config, "cap", stop, stats, clock))
+    return samples, stats
+
+
+def test_stop_event_ends_capture_with_contiguous_indices():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1, 2)], stop, stop_after=3)
+    samples, stats = run(unwinder, stop)
+    assert stats.ticks == 3
+    assert [s.sample_index for s in samples] == list(range(6))
+    assert stats.dropped == 0
+
+
+def test_samples_in_one_tick_share_timestamp_and_time_moves_forward():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1, 2)], stop, stop_after=2)
+    samples, _ = run(unwinder, stop)
+    assert samples[0].observed_at_ns == samples[1].observed_at_ns
+    assert samples[2].observed_at_ns > samples[1].observed_at_ns
+
+
+def test_failed_read_is_dropped_and_capture_continues():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1), OSError("read"), raw_tick(1)], stop, stop_after=3)
+    samples, stats = run(unwinder, stop)
+    assert stats.ticks == 3
+    assert stats.dropped == 1
+    assert [s.sample_index for s in samples] == [0, 1]
+
+
+def test_target_exit_ends_capture(monkeypatch):
+    monkeypatch.setattr(tachyon, "target_exists", lambda pid: False)
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1), ProcessLookupError()])
+    samples, stats = run(unwinder, stop)
+    assert stats.target_exited
+    assert len(samples) == 1
+    assert unwinder.calls == 2
+    assert stats.finished_ns is not None
+
+
+def test_duration_ends_capture():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1)])
+    config = CaptureConfig(pid=os.getpid(), duration_s=1)
+    samples, stats = run(unwinder, stop, config, clock=FakeClock(NS_PER_S // 2))
+    assert not stop.is_set()
+    assert 1 <= stats.ticks <= 2
+    assert len(samples) == stats.ticks
+
+
+def test_cpu_with_async_rejected_before_sampling():
+    unwinder = FakeUnwinder([raw_tick(1)])
+    config = CaptureConfig(pid=os.getpid(), mode="cpu", include_async=True)
+    gen = sample_threads(unwinder, config, "cap", threading.Event(), CaptureStats())
+    with pytest.raises(AttachError) as info:
+        next(gen)  # generator body only runs on first next()
+    assert info.value.detail.code == "UNSUPPORTED_CAPABILITY"
+    assert unwinder.calls == 0
+
+
+def test_cpu_without_async_is_allowed():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1)], stop, stop_after=1)
+    config = CaptureConfig(pid=os.getpid(), mode="cpu", include_async=False)
+    samples, _ = run(unwinder, stop, config)
+    assert len(samples) == 1
+
+
+def test_early_close_still_records_finish():
+    stop = threading.Event()
+    stats = CaptureStats()
+    gen = sample_threads(FakeUnwinder([raw_tick(1)]), CaptureConfig(pid=os.getpid()),
+                         "cap", stop, stats, FakeClock(NS_PER_S // 100))
+    next(gen)
+    assert stats.finished_ns is None
+    gen.close()
+    assert stats.finished_ns is not None
+
+
+def test_effective_rate():
+    stats = CaptureStats()
+    assert stats.effective_rate_hz is None
+    stats.ticks, stats.started_ns, stats.finished_ns = 50, 0, NS_PER_S // 2
+    assert stats.effective_rate_hz == 100.0
+    stats.finished_ns = 0
+    assert stats.effective_rate_hz is None
