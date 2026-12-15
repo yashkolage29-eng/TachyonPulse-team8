@@ -1,8 +1,11 @@
 """Controlled workloads behind the simulator routes.
 
 Each workload is a short chain of named functions so the profiler has a
-known stack to find. The expected chains live in tests/test_simulator.py,
-not here and not in analyzer configuration (design section 7).
+known stack to find. The expected chains live in tests/test_simulator.py.
+
+/cpu burns CPU on the event loop, so it shows in both wall and cpu sampling
+modes. /blocked sleeps synchronously: it stalls the whole event loop while
+waiting off CPU, so it shows in wall sampling and not in cpu sampling.
 """
 
 import asyncio
@@ -12,7 +15,9 @@ NONBLOCKING_WAIT_S = 0.05
 # The brief's hidden blocker: a synchronous 50 ms sleep inside async code.
 HIDDEN_BLOCK_S = 0.05
 DEFAULT_CPU_ITERATIONS = 100_000
-# Bounds one request to well under a second of CPU on a laptop.
+# About 0.3 s of CPU per request on a laptop. Concurrency is not capped:
+# N parallel max-size requests stall the event loop, /health included, for
+# about N times that.
 MAX_CPU_ITERATIONS = 5_000_000
 
 
@@ -31,9 +36,10 @@ async def query_backend() -> str:
 
 
 async def cpu_request(iterations: int) -> dict[str, object]:
-    # Runs on the event loop on purpose: unlike /blocked, this work is on CPU,
-    # so it shows in both wall and cpu sampling modes.
-    return {"status": "ok", "iterations": iterations, "result": sum_of_squares(iterations)}
+    # Only the CPU burn matters. The sum is not returned: at the maximum it
+    # exceeds 2**53, which JSON clients in JavaScript round silently.
+    sum_of_squares(iterations)
+    return {"status": "ok", "iterations": iterations}
 
 
 def sum_of_squares(iterations: int) -> int:
@@ -53,7 +59,5 @@ async def load_report() -> str:
 
 
 def hidden_blocker() -> str:
-    # Synchronous sleep stalls the whole event loop while waiting off CPU:
-    # visible to wall sampling, invisible to cpu sampling.
     time.sleep(HIDDEN_BLOCK_S)
     return "blocked"
