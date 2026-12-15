@@ -7,8 +7,10 @@ Never deploy this app: some routes exist to misbehave on purpose.
 """
 
 import os
+from typing import Annotated
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
+
 from simulator import workloads
 
 app = FastAPI(title="TachyonPulse target simulator")
@@ -19,9 +21,25 @@ async def health() -> dict[str, object]:
     # pid lets the operator attach the sampler without hunting with ps.
     return {"status": "ok", "pid": os.getpid()}
 
+
 @app.get("/normal")
 async def normal() -> dict[str, str]:
     return await workloads.normal_request()
+
+
+@app.get("/cpu")
+async def cpu(
+    iterations: Annotated[
+        int, Query(ge=1, le=workloads.MAX_CPU_ITERATIONS)
+    ] = workloads.DEFAULT_CPU_ITERATIONS,
+) -> dict[str, object]:
+    return await workloads.cpu_request(iterations)
+
+
+@app.get("/blocked")
+async def blocked() -> dict[str, str]:
+    return await workloads.blocked_request()
+
 
 def main() -> None:
     import uvicorn
