@@ -43,10 +43,7 @@ async def cpu_request(iterations: int) -> dict[str, object]:
 
 
 def sum_of_squares(iterations: int) -> int:
-    total = 0
-    for i in range(iterations):
-        total += i * i
-    return total
+    return sum(i * i for i in range(iterations))
 
 
 async def blocked_request() -> dict[str, str]:
