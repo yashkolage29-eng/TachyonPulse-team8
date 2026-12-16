@@ -9,8 +9,8 @@
 - A failed read (OSError/RuntimeError) is a dropped tick and the capture
   continues; the ADR measured ~25% read errors in thread mode. If the
   target no longer exists the capture ends with target_exited set.
-- Thread stacks only. Task stacks arrive with P2's await-chain
-  normalization; include_async is currently served thread-only.
+- Thread stacks are parsed here; async snapshots are normalized by P2's
+  adapter and emitted as separate task samples when include_async is enabled.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from typing import Any
 from tachyonpulse.contracts import CaptureConfig, StackSample, ErrorDetail
 from tachyonpulse.sampler.parser import parse_thread_stacks
 from tachyonpulse.sampler.preflight import _fail, target_exists, AttachError
+from tachyonpulse.analysis.async_stacks import normalize_awaited_by
 
 NS_PER_S = 1_000_000_000
 
@@ -54,12 +55,21 @@ def sample_threads(
         stats: CaptureStats,
         clock: Callable[[], int] = time.monotonic_ns,
 ) -> Iterator[StackSample]:
+    """Yield thread samples and, when requested, separate task samples."""
     if config.mode == "cpu" and config.include_async:
         # ADR 0001 decision 4: rejected before any sampling (HTTP 422).
         raise AttachError(ErrorDetail(
             code="UNSUPPORTED_CAPABILITY",
-            message="cpu mode cannot be combines with async stacks",
+            message="cpu mode cannot be combined with async stacks",
             retryable= False,
+        ))
+
+    async_getter = getattr(unwinder, "get_all_awaited_by", None)
+    if config.include_async and not callable(async_getter):
+        raise AttachError(ErrorDetail(
+            code="UNSUPPORTED_CAPABILITY",
+            message="Target backend does not expose async task stacks",
+            retryable=False,
         ))
 
     interval_ns = NS_PER_S // config.sample_rate_hz
@@ -73,6 +83,11 @@ def sample_threads(
             observed_at_ns = clock()
             try:
                 raw = unwinder.get_stack_trace()
+                raw_async = (
+                    async_getter()
+                    if config.include_async
+                    else None
+                )
             except (OSError, RuntimeError):
                 if not target_exists(config.pid):
                     stats.target_exited = True
@@ -88,6 +103,15 @@ def sample_threads(
                     observed_at_ns = observed_at_ns
                 )
                 index += len(samples)
+                if config.include_async:
+                    async_samples = normalize_awaited_by(
+                        raw_async,
+                        capture_id=capture_id,
+                        start_index=index,
+                        observed_at_ns=observed_at_ns,
+                    )
+                    index += len(async_samples)
+                    samples.extend(async_samples)
                 yield from samples
 
             next_tick += interval_ns
