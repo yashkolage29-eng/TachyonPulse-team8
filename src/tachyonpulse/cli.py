@@ -11,10 +11,9 @@ from typing import Any
 
 from tachyonpulse.contracts import CaptureConfig, InvalidConfig, StackSample
 from tachyonpulse.sampler.preflight import AttachError, open_unwinder
-from tachyonpulse.sampler.tachyon import CaptureStats, sample_threads
+from tachyonpulse.sampler.tachyon import CaptureStats, check_supported, sample_threads
 
-#exit codes
-
+# Exit codes
 EXIT_OK = 0
 EXIT_RUNTIME = 1
 EXIT_CONFIG = 2
@@ -29,16 +28,16 @@ def build_parser() -> argparse.ArgumentParser:
                           help="PID of the running Python process to sample"
                         )
     capture.add_argument("--duration-s", type=int, default=None,
-                         help="How long to sample, in seconds(default 10)"
+                         help="how long to sample, in seconds (default 10)"
                         )
     capture.add_argument("--sample-rate-hz", type=int, default=None,
-                         help="samples per second(default 100)"
+                         help="samples per second (default 100)"
                         )
     capture.add_argument("--mode", choices=["wall", "cpu"], default=None,
                          help="wall clock or CPU time sampling (default wall)"
                         )
     capture.add_argument("--include-async", action=argparse.BooleanOptionalAction, default=None,
-                         help="also collect asycncio task stacks"
+                         help="also collect asyncio task stacks"
                         )
 
     return parser
@@ -55,7 +54,8 @@ def config_from_args(args: argparse.Namespace) -> CaptureConfig:
     if given.get("mode") == "cpu" and "include_async" not in given:
         given["include_async"] = False
     return CaptureConfig(pid=args.pid, **given)
-    return CaptureConfig(pid=args.pid, **given)
+
+
 def collect(samples: Iterable[StackSample]) -> tuple[int, set[str]]:
     """Drain the sampler; return how many samples and which threads were seen."""
     count = 0
@@ -96,6 +96,13 @@ def main(
             config = config_from_args(args)
         except InvalidConfig as err:
             print(f"INVALID_CONFIG: {err}", file=sys.stderr)
+            return EXIT_CONFIG
+
+        # 2b. backend support: also the user's flags, so fail before attaching
+        try:
+            check_supported(config)
+        except AttachError as err:
+            print(f"{err.detail.code}: {err.detail.message}", file=sys.stderr)
             return EXIT_CONFIG
 
         # 3. attach + sample: any AttachError is a runtime failure

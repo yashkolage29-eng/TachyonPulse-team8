@@ -1,8 +1,10 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import subprocess
-import sys
 
 from tachyonpulse.cli import (
     EXIT_CONFIG,
@@ -17,6 +19,8 @@ from tachyonpulse.cli import (
 from tachyonpulse.contracts import ErrorDetail
 from tachyonpulse.sampler.preflight import AttachError
 from tachyonpulse.sampler.tachyon import CaptureStats
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def parse(*argv: str):
@@ -167,5 +171,27 @@ def test_module_runs_as_real_process(argv, expected):
     result = subprocess.run(
         [sys.executable, "-m", "tachyonpulse.cli", *argv],
         capture_output=True, text=True,
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")},
+        timeout=30,                          # a hung child cannot freeze the suite
     )
     assert result.returncode == expected
+
+
+def test_cpu_with_async_fails_before_attach(capsys):
+    attempts = []
+    code = run("capture", "--pid", "1", "--mode", "cpu", "--include-async",
+               attach=attempts.append)
+    assert code == EXIT_CONFIG
+    assert attempts == []                    # never touched the target
+    assert "UNSUPPORTED_CAPABILITY" in capsys.readouterr().err
+
+
+def test_cpu_with_async_end_to_end_real_sampler(capsys):
+    # default sample= is the real sample_threads; attach must still not run
+    attempts = []
+    code = main(["capture", "--pid", "1", "--mode", "cpu", "--include-async"],
+                attach=attempts.append)
+    assert code == EXIT_CONFIG
+    assert attempts == []
+    assert "UNSUPPORTED_CAPABILITY" in capsys.readouterr().err
