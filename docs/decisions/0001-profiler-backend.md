@@ -169,6 +169,45 @@ task stacks wait for P2's await-chain normalization.
   lowers the effective rate instead. It is a lazy generator, so a slow
   consumer also lowers the rate until the Day 8 bounded buffer.
 
+### Day 5 CLI and store verification (2026-12-16, macOS arm64, uv CPython 3.15.3)
+
+Implemented in `src/tachyonpulse/profiles/store.py` (atomic
+`samples.ndjson` and `summary.json` under `artifacts/<capture_id>/`) and
+wired into `src/tachyonpulse/cli.py`, tested in `tests/test_store.py`
+and `tests/test_cli.py`.
+
+- Target: the P3 simulator (`python -m simulator.app`, uvicorn on
+  127.0.0.1:8001) under a `/cpu` and `/blocked` curl loop.
+  Run: `sudo .venv/bin/tachyonpulse capture --pid PID --duration-s 3`.
+
+| Run | Ticks | Rate | Threads | Dropped | Records | samples.ndjson |
+|---|---|---|---|---|---|---|
+| simulator, 3 s | 300 | 99.9 Hz | 1 | 1 (0.3%) | 299 | 613,492 bytes |
+| simulator under load, 3 s | 300 | 100.0 Hz | 1 | 15 (5.0%) | 285 | 1,502,124 bytes |
+| under load, target killed at 3 s of 10 s | 301 | 99.9 Hz | 1 | 10 (3.3%) | 291 | 1,494,837 bytes |
+
+- The first run's load loop had not warmed up; the second and third ran
+  under a steady `/cpu` and `/blocked` curl loop.
+- One thread is expected: uvicorn runs the app on a single event-loop
+  thread.
+- Drops also happen with one thread when it is busy: 3.3-5.0% under load
+  against 0.3% nearly idle. This corrects the Day 3 reading that read
+  errors need a second thread: they come from reading any thread while it
+  runs, and more threads make them more frequent.
+- Size: about 2 KB per record when nearly idle and about 5.2 KB under
+  load, where stacks are deeper. Every frame repeats its full file path.
+  At 100 Hz for 60 s (the `duration_s` maximum) that is about 12-31 MB per
+  single-thread capture, multiplied by the number of threads.
+- Target exit: with the target killed 3 s into a 10 s capture, the CLI
+  exited 1 with `TARGET_NOT_FOUND`, kept 291 records in `samples.ndjson`
+  and wrote `status: failed` with the error in `summary.json`.
+- `started_at` is `null` in both summaries: the CLI did not set it. Fixed
+  in the same change (set after a successful attach).
+- Files are `0o600` and capture folders `0o700`. Under `sudo` they are
+  owned by root, so reading or deleting them needs `sudo`, and a shell
+  glob into a capture folder (`artifacts/*/summary.json`) does not
+  expand for the normal user. Use `sudo sh -c '...'`.
+
 ## Decision
 
 1. Pin uv-managed python-build-standalone CPython 3.15.3 for all
@@ -201,6 +240,9 @@ task stacks wait for P2's await-chain normalization.
 - Why the running task is absent from the async view; whether the
   analyzer combines thread view (culprit) and task view (victims) as
   evidence. Profiles must still never mix both views.
+- Sample size (Day 5: ~2-5 KB per record, ~12-31 MB per 60 s single-thread
+  capture): consider for Day 8 whether to intern repeated file paths,
+  compress, or write frames once and reference them. Measure first.
 - Task label normalization in `aggregate.py` (group by coroutine, keep
   real `task_id` in `StackSample`).
 
