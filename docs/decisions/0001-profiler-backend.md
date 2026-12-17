@@ -208,6 +208,49 @@ and `tests/test_cli.py`.
   glob into a capture folder (`artifacts/*/summary.json`) does not
   expand for the normal user. Use `sudo sh -c '...'`.
 
+### Day 6 sampling rate controls (2026-12-17, macOS arm64, uv CPython 3.15.3)
+
+Implemented in `src/tachyonpulse/sampler/tachyon.py` and wired into
+`src/tachyonpulse/cli.py`, tested in `tests/test_tachyon.py` and
+`tests/test_cli.py` (PR #14).
+
+- `CaptureStats.late_ticks` counts ticks that missed their deadline. The
+  loop still resets the grid to now instead of firing a catch-up burst;
+  the count makes those lost ticks visible.
+- `rate_warnings(config, stats)` returns plain-text warnings when the
+  effective rate is below 90% of the requested rate, or when 10% or more
+  of ticks were dropped. The CLI writes them to `summary.warnings` (an
+  existing contract field, no schema change) and prints them to stderr.
+  A warning does not change the status: the capture is still
+  `completed`, exit 0.
+- The CLI ticks line shows the late count:
+  `ticks: 2999 (dropped 0, 0.0%; late 3)`. `late_ticks` is not in
+  `summary.json`; adding it would be a contract change.
+- Run: `sudo .venv/bin/tachyonpulse capture --pid PID --duration-s 3
+  --sample-rate-hz HZ`, simulator as on Day 5, load from a `/cpu` and
+  `/blocked` curl loop. The threaded target is a script with 8 threads
+  spinning in `sum(range(1000))`.
+
+Effective rate (and dropped ticks), 3 s captures:
+
+| Target | 10 Hz | 100 Hz | 250 Hz | 500 Hz | 1000 Hz |
+|---|---|---|---|---|---|
+| simulator, nearly idle | 10.0 (0%) | 99.9 (1.7%) | 249.9 (0%) | 499.9 (0.1%) | 999.8 (0.1%) |
+| simulator under load | 10.0 (0%) | 99.7 (5.3%) | 249.7 (4.0%) | 492.5 (3.2%) | 984.1 (2.2%) |
+| 8 spinning threads (9 total) | - | 99.8 (0%, 1 late) | - | - | 999.5 (0%, 3 late) |
+
+- The requested rate holds up to 1000 Hz (the `CaptureConfig` maximum):
+  at least 98.4% in every run, so no real run triggered a warning. Both
+  warnings are covered by unit tests only.
+- Under load the share of dropped ticks falls as the rate rises (5.3% at
+  100 Hz, 2.2% at 1000 Hz) while the count rises (16 to 65).
+- 9 threads gave 0 dropped ticks, while one busy simulator thread gave
+  2-5%. This contradicts the Day 3 reading that drops grow with thread
+  count. Observation, not yet a proven cause: drops seem to follow stack
+  churn (a deep stack that changes during the read, as in uvicorn under
+  load), not the number of threads. The spinning threads keep a shallow
+  stack that does not change.
+
 ## Decision
 
 1. Pin uv-managed python-build-standalone CPython 3.15.3 for all
@@ -236,7 +279,12 @@ and `tests/test_cli.py`.
 - ~21-25% read errors with multiple threads: measure drop rate against
   thread count and overhead in the Day 9 audit (Tachyon's `--blocking`
   lowers errors but pauses the target). Errors map to
-  `dropped_sample_count`.
+  `dropped_sample_count`. Day 6 saw 0% with 9 shallow, unchanging
+  threads and 2-5% with one deep, busy thread: test in Day 7 whether
+  drops follow stack churn rather than thread count (many threads with
+  deep, changing stacks).
+- Warning thresholds (rate below 90%, drops at 10% or more) are first
+  guesses; revisit them with the Day 9 overhead audit numbers.
 - Why the running task is absent from the async view; whether the
   analyzer combines thread view (culprit) and task view (victims) as
   evidence. Profiles must still never mix both views.
