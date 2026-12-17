@@ -9,7 +9,7 @@ import pytest
 import tachyonpulse.sampler.tachyon as tachyon
 from tachyonpulse.contracts import CaptureConfig
 from tachyonpulse.sampler.preflight import AttachError
-from tachyonpulse.sampler.tachyon import NS_PER_S, CaptureStats, sample_threads
+from tachyonpulse.sampler.tachyon import NS_PER_S, CaptureStats, rate_warnings, sample_threads
 
 
 def raw_tick(*thread_ids):
@@ -142,3 +142,47 @@ def test_effective_rate():
     assert stats.effective_rate_hz == 100.0
     stats.finished_ns = 0
     assert stats.effective_rate_hz is None
+
+def test_slow_ticks_are_counted_late():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1)], stop, stop_after=3)
+    _, stats = run(unwinder, stop)  # clock step = interval: every tick overruns
+    assert stats.ticks == 3
+    assert stats.late_ticks == 3
+
+
+def test_on_time_ticks_are_not_late():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1)], stop, stop_after=3)
+    config = CaptureConfig(pid=os.getpid(), sample_rate_hz=100)
+    # 1 ms per clock call: ~3 ms work in a 10 ms interval
+    _, stats = run(unwinder, stop, config, clock=FakeClock(NS_PER_S // 1000))
+    assert stats.ticks == 3
+    assert stats.late_ticks == 0
+
+def stats_for(ticks, seconds=1, late=0, dropped=0):
+    return CaptureStats(ticks=ticks, dropped=dropped, late_ticks=late,
+                        started_ns=0, finished_ns=seconds * NS_PER_S)
+
+
+RATE_100 = CaptureConfig(pid=os.getpid(), sample_rate_hz=100)
+
+
+def test_no_warnings_when_rate_is_met():
+    assert rate_warnings(RATE_100, stats_for(95)) == ()
+
+
+def test_no_warnings_without_timing():
+    assert rate_warnings(RATE_100, CaptureStats()) == ()
+
+
+def test_rate_below_90_percent_warns():
+    (warning,) = rate_warnings(RATE_100, stats_for(80, late=20))
+    assert "80.0 Hz" in warning
+    assert "100 Hz" in warning
+    assert "20 of 80 ticks late" in warning
+
+
+def test_high_drop_rate_warns():
+    (warning,) = rate_warnings(RATE_100, stats_for(100, dropped=15))
+    assert "15 of 100 ticks dropped" in warning

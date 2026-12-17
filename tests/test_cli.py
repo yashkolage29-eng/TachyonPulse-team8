@@ -21,7 +21,7 @@ from tachyonpulse.cli import (
 )
 from tachyonpulse.contracts import ErrorDetail, Frame, StackSample
 from tachyonpulse.sampler.preflight import AttachError
-from tachyonpulse.sampler.tachyon import CaptureStats
+from tachyonpulse.sampler.tachyon import NS_PER_S, CaptureStats
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -246,3 +246,21 @@ def test_cpu_with_async_end_to_end_real_sampler(capsys):
     assert code == EXIT_CONFIG
     assert attempts == []
     assert "UNSUPPORTED_CAPABILITY" in capsys.readouterr().err
+
+def test_slow_capture_warns_in_summary_and_stderr(tmp_path, capsys):
+    def slow_sample(unwinder, config, capture_id, stop_event, stats):
+        stats.ticks, stats.late_ticks = 50, 50
+        stats.started_ns, stats.finished_ns = 0, NS_PER_S   # 50 Hz of 100
+        yield make_sample(capture_id, 0)
+
+    code = run("capture", "--pid", "1", "--out", str(tmp_path), sample=slow_sample)
+    assert code == EXIT_OK                       # warning, not failure
+    summary = only_summary(tmp_path)
+    assert summary["status"] == "completed"
+    (warning,) = summary["warnings"]
+    assert "below requested" in warning
+    assert "warning: effective rate" in capsys.readouterr().err
+
+def test_summary_shows_late_ticks():
+    stats = CaptureStats(ticks=10, dropped=2, late_ticks=3)
+    assert "dropped 2, 20.0%; late 3" in format_summary("abc", 8, {"t1"}, stats)
