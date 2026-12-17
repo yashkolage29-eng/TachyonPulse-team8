@@ -53,7 +53,10 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--include-async", action=argparse.BooleanOptionalAction, default=None,
                          help="also collect asyncio task stacks"
                         )
-
+    capture.add_argument("--out", type= Path, default=DEFAULT_ROOT,
+                         help="folder for capture artifacts (dfault ./artifacts)"
+                         )
+    
     return parser
 
 
@@ -71,10 +74,8 @@ def config_from_args(args: argparse.Namespace) -> CaptureConfig:
     return CaptureConfig(pid=args.pid, **given)
 
 
-def collect(samples: Iterable[StackSample]) -> tuple[int, set[str]]:
-    """Drain the sampler; return how many samples and which threads were seen."""
-    count = 0
-    threads: set[str] = set()
+def track_threads(samples: Iterable[StackSample], threads: set[str]) -> Iterator[StackSample]:
+    """Pass samples through unchanged, noting each thread id on the way."""
     for s in samples:
         threads.add(s.thread_id)
         yield s
@@ -125,6 +126,7 @@ def main(
             return EXIT_CONFIG
 
         # 3. attach + sample: any AttachError is a runtime failure
+        store = ProfileStore(args.out)
         stats = CaptureStats()
         capture_id = uuid.uuid4().hex
         created_at = utc_now()
