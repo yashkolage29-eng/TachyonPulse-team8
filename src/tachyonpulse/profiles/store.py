@@ -4,7 +4,8 @@ Layout (design.md): <root>/<capture_id>/samples.ndjson and summary.json.
 Each file is written to a temp file in the same folder, then renamed over
 the final name with os.replace(). A rename inside one folder is atomic:
 a reader sees the old file or the new one, never half a file.
-mkstemp creates files 0o600 and folders are made 0o700 (owner-only).
+mkstemp creates files 0o600. Each capture folder is made 0o700 (owner-only);
+parent folders such as --out use the default umask.
 """
 
 from __future__ import annotations
@@ -22,20 +23,22 @@ from tachyonpulse.contracts import CaptureSummary, StackSample, to_json_dict
 DEFAULT_ROOT = Path("artifacts")
 SAMPLES_FILE = "samples.ndjson"
 SUMMARY_FILE = "summary.json"
-_CAPTURE_ID = re.compile(r"[0-9a-f]{32}")       # uuid4().hex, nothing else
+_CAPTURE_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex, nothing else
+
 
 def _atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
     """Call write(f) on a temp file, then rename it to path. All or nothing."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try: 
+    try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             write(f)
             f.flush()
-            os.fsync(f.fileno())            #force bytes to disk before rename
+            os.fsync(f.fileno())  # force bytes to disk before rename
         os.replace(tmp, path)
-    except BaseException:                   # catches Ctrl-C too: no temp files left
+    except BaseException:  # catches Ctrl-C too: no temp files left
         Path(tmp).unlink(missing_ok=True)
         raise
+
 
 class ProfileStore:
     def __init__(self, root: Path | str = DEFAULT_ROOT) -> None:
@@ -57,11 +60,12 @@ class ProfileStore:
         path = self._ensure_dir(capture_id) / SAMPLES_FILE
         count = 0
 
-        def write(f:TextIO) -> None:
+        def write(f: TextIO) -> None:
             nonlocal count
             for s in samples:
-                f.write(json.dumps(to_json_dict(s), separators=(",",":")) + "\n")
+                f.write(json.dumps(to_json_dict(s), separators=(",", ":")) + "\n")
                 count += 1
+
         _atomic_write(path, write)
         return count
 
@@ -78,4 +82,3 @@ class ProfileStore:
     def read_summary(self, capture_id: str) -> dict:
         with open(self.capture_dir(capture_id) / SUMMARY_FILE, encoding="utf-8") as f:
             return json.load(f)
-        

@@ -3,6 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+import json
 
 import pytest
 
@@ -178,6 +179,39 @@ def test_target_exit_mid_capture_is_runtime_error(capsys):
     out = capsys.readouterr()
     assert "samples: 1" in out.out             # partial result still shown
     assert "TARGET_NOT_FOUND" in out.err
+
+def interrupt_mid_stream(unwinder, config, capture_id, stop_event, stats):
+    yield make_sample(capture_id, 0)
+    raise KeyboardInterrupt                  # generator: fires inside write_samples
+
+
+def crash_mid_stream(unwinder, config, capture_id, stop_event, stats):
+    yield make_sample(capture_id, 0)
+    raise ValueError("parser bug")
+
+
+def only_summary(tmp_path):
+    (capture_dir,) = tmp_path.iterdir()      # exactly one capture folder
+    return json.loads((capture_dir / "summary.json").read_text())
+
+
+def test_ctrl_c_mid_capture_writes_cancelled_summary(tmp_path):
+    code = run("capture", "--pid", "1", "--out", str(tmp_path),
+               sample=interrupt_mid_stream)
+    assert code == EXIT_INTERRUPTED
+    summary = only_summary(tmp_path)
+    assert summary["status"] == "cancelled"
+    assert summary["sample_count"] == 0
+
+
+def test_unexpected_error_mid_capture_writes_failed_summary(tmp_path, capsys):
+    code = run("capture", "--pid", "1", "--out", str(tmp_path),
+               sample=crash_mid_stream)
+    assert code == EXIT_RUNTIME
+    summary = only_summary(tmp_path)
+    assert summary["status"] == "failed"
+    assert summary["error"]["code"] == "INTERNAL_ERROR"
+    assert "parser bug" not in capsys.readouterr().err   # type name only, no message
 
 
 @pytest.mark.parametrize("argv, expected", [

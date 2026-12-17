@@ -53,8 +53,8 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--include-async", action=argparse.BooleanOptionalAction, default=None,
                          help="also collect asyncio task stacks"
                         )
-    capture.add_argument("--out", type= Path, default=DEFAULT_ROOT,
-                         help="folder for capture artifacts (dfault ./artifacts)"
+    capture.add_argument("--out", type=Path, default=DEFAULT_ROOT,
+                         help="folder for capture artifacts (default ./artifacts)"
                          )
     
     return parser
@@ -134,13 +134,24 @@ def main(
         count = 0
         started_at: str | None = None
         error: ErrorDetail | None = None
+        interrupted = False
         try:
             unwinder = attach(config.pid)
             started_at = utc_now()
             samples = sample(unwinder, config, capture_id, threading.Event(), stats)
-            count = store.write_samples(capture_id, track_threads(samples, threads))
+            try:
+                count = store.write_samples(capture_id, track_threads(samples, threads))
+            except OSError:
+                # only the disk write: the sampler handles its own read errors
+                error = ErrorDetail("INTERNAL_ERROR", "could not write capture samples", False)
         except AttachError as err:
             error = err.detail
+        except KeyboardInterrupt:
+            # samples are discarded (store is all-or-nothing); summary still written
+            interrupted = True
+        except Exception as err:
+            # type name only, never str(err): it may hold paths
+            error = ErrorDetail("INTERNAL_ERROR", f"unexpected {type(err).__name__}", False)
         except OSError:
             # the sampler handles its own read errors, so this is our disk
             error = ErrorDetail("INTERNAL_ERROR", "could not write capture samples", False)
@@ -153,7 +164,7 @@ def main(
         summary = CaptureSummary(
             capture_id=capture_id,
             config=config,
-            status="failed" if error else "completed",
+            status="cancelled" if interrupted else "failed" if error else "completed",
             created_at=created_at,
             started_at=started_at,
             finished_at=utc_now(),
@@ -170,6 +181,9 @@ def main(
 
         print(format_summary(capture_id, count, threads, stats))
         print(f"  artifacts: {summary_path.parent}")
+        if interrupted:
+            print("interrupted", file=sys.stderr)
+            return EXIT_INTERRUPTED
         if error:
             print(f"{error.code}: {error.message}", file=sys.stderr)
             return EXIT_RUNTIME
