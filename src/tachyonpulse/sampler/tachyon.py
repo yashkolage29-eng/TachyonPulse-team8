@@ -46,6 +46,20 @@ class CaptureStats:
             return None
         return self.ticks * NS_PER_S / elapsed_ns
 
+def check_supported(config: CaptureConfig) -> None:
+    """Raise now, before attach, if the backend cannot serve this config.
+
+    A plain function, not a generator: callers get the error immediately.
+    """
+    if config.mode == "cpu" and config.include_async:
+        # ADR 0001 decision 4: rejected before any sampling (HTTP 422).
+        raise AttachError(ErrorDetail(
+            code="UNSUPPORTED_CAPABILITY",
+            message="cpu mode cannot be combined with async stacks",
+            retryable=False,
+        ))
+
+
 def sample_threads(
         unwinder: Any,
         config: CaptureConfig,
@@ -54,13 +68,7 @@ def sample_threads(
         stats: CaptureStats,
         clock: Callable[[], int] = time.monotonic_ns,
 ) -> Iterator[StackSample]:
-    if config.mode == "cpu" and config.include_async:
-        # ADR 0001 decision 4: rejected before any sampling (HTTP 422).
-        raise AttachError(ErrorDetail(
-            code="UNSUPPORTED_CAPABILITY",
-            message="cpu mode cannot be combines with async stacks",
-            retryable= False,
-        ))
+    check_supported(config)
 
     interval_ns = NS_PER_S // config.sample_rate_hz
     start = clock()

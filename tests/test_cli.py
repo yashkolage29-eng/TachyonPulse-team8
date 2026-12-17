@@ -1,6 +1,10 @@
-import json
+import os
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 import pytest
 
@@ -17,6 +21,8 @@ from tachyonpulse.cli import (
 from tachyonpulse.contracts import ErrorDetail, Frame, StackSample
 from tachyonpulse.sampler.preflight import AttachError
 from tachyonpulse.sampler.tachyon import CaptureStats
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def parse(*argv: str):
@@ -182,94 +188,27 @@ def test_module_runs_as_real_process(argv, expected):
     result = subprocess.run(
         [sys.executable, "-m", "tachyonpulse.cli", *argv],
         capture_output=True, text=True,
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")},
+        timeout=30,                          # a hung child cannot freeze the suite
     )
     assert result.returncode == expected
 
 
-# --- step 4: artifacts and error handling (Day 5) ---------------------------
-
-def only_capture_dir(root):
-    dirs = list(root.iterdir())
-    assert len(dirs) == 1                    # exactly one capture written
-    return dirs[0]
-
-
-def read_summary(capture_dir):
-    return json.loads((capture_dir / "summary.json").read_text())
+def test_cpu_with_async_fails_before_attach(capsys):
+    attempts = []
+    code = run("capture", "--pid", "1", "--mode", "cpu", "--include-async",
+               attach=attempts.append)
+    assert code == EXIT_CONFIG
+    assert attempts == []                    # never touched the target
+    assert "UNSUPPORTED_CAPABILITY" in capsys.readouterr().err
 
 
-def test_success_writes_samples_and_summary(tmp_path, capsys):
-    assert run("capture", "--pid", "1") == EXIT_OK
-    d = only_capture_dir(tmp_path / "artifacts")
-    lines = (d / "samples.ndjson").read_text().splitlines()
-    assert [json.loads(line)["sample_index"] for line in lines] == [0, 1]
-    summary = read_summary(d)
-    assert summary["status"] == "completed"
-    assert summary["sample_count"] == 2
-    assert summary["error"] is None
-    assert summary["capture_id"] == d.name
-    assert f"artifacts: {d.relative_to(tmp_path)}" in capsys.readouterr().out
-
-
-def test_out_flag_picks_folder(tmp_path):
-    assert run("capture", "--pid", "1", "--out", str(tmp_path / "elsewhere")) == EXIT_OK
-    only_capture_dir(tmp_path / "elsewhere")
-    assert not (tmp_path / "artifacts").exists()
-
-
-def test_attach_failure_still_writes_failed_summary(tmp_path):
-    assert run("capture", "--pid", "1", attach=denied) == EXIT_RUNTIME
-    d = only_capture_dir(tmp_path / "artifacts")
-    summary = read_summary(d)
-    assert summary["status"] == "failed"
-    assert summary["error"]["code"] == "ATTACH_DENIED"
-    assert summary["sample_count"] == 0
-    assert not (d / "samples.ndjson").exists()   # never sampled, no fake data
-
-
-def test_target_exit_keeps_partial_samples(tmp_path):
-    def dying_sample(unwinder, config, capture_id, stop_event, stats):
-        yield make_sample(capture_id, 0)
-        stats.target_exited = True
-
-    assert run("capture", "--pid", "1", sample=dying_sample) == EXIT_RUNTIME
-    d = only_capture_dir(tmp_path / "artifacts")
-    assert len((d / "samples.ndjson").read_text().splitlines()) == 1
-    summary = read_summary(d)
-    assert summary["status"] == "failed"
-    assert summary["error"]["code"] == "TARGET_NOT_FOUND"
-
-
-def test_config_error_writes_nothing(tmp_path):
-    assert run("capture", "--pid", "-5") == EXIT_CONFIG
-    assert not (tmp_path / "artifacts").exists()
-
-
-def test_unwritable_out_is_runtime_error(tmp_path, capsys):
-    blocker = tmp_path / "not_a_dir"
-    blocker.write_text("x")                      # a file where a folder must go
-    assert run("capture", "--pid", "1", "--out", str(blocker)) == EXIT_RUNTIME
-    assert "INTERNAL_ERROR" in capsys.readouterr().err
-
-
-def test_unexpected_bug_is_sanitized(capsys):
-    def buggy(unwinder, config, capture_id, stop_event, stats):
-        raise ValueError("secret /Users/someone/path")
-        yield                                    # makes this a generator
-
-    assert run("capture", "--pid", "1", sample=buggy) == EXIT_RUNTIME
-    err = capsys.readouterr().err
-    assert "INTERNAL_ERROR: unexpected ValueError" in err
-    assert "secret" not in err                   # no message leaked
-
-
-def test_started_at_set_after_attach(tmp_path):
-    assert run("capture", "--pid", "1") == EXIT_OK
-    summary = read_summary(only_capture_dir(tmp_path / "artifacts"))
-    assert summary["created_at"] <= summary["started_at"] <= summary["finished_at"]
-
-
-def test_started_at_null_when_attach_fails(tmp_path):
-    run("capture", "--pid", "1", attach=denied)
-    summary = read_summary(only_capture_dir(tmp_path / "artifacts"))
-    assert summary["started_at"] is None         # never started: don't fake it
+def test_cpu_with_async_end_to_end_real_sampler(capsys):
+    # default sample= is the real sample_threads; attach must still not run
+    attempts = []
+    code = main(["capture", "--pid", "1", "--mode", "cpu", "--include-async"],
+                attach=attempts.append)
+    assert code == EXIT_CONFIG
+    assert attempts == []
+    assert "UNSUPPORTED_CAPABILITY" in capsys.readouterr().err

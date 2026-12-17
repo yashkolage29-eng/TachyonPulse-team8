@@ -25,9 +25,9 @@ from tachyonpulse.contracts import (
 )
 from tachyonpulse.profiles.store import DEFAULT_ROOT, ProfileStore
 from tachyonpulse.sampler.preflight import AttachError, open_unwinder
-from tachyonpulse.sampler.tachyon import CaptureStats, sample_threads
+from tachyonpulse.sampler.tachyon import CaptureStats, check_supported, sample_threads
 
-# exit codes
+# Exit codes
 EXIT_OK = 0
 EXIT_RUNTIME = 1
 EXIT_CONFIG = 2
@@ -42,15 +42,18 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--pid", type=int, required=True,
                          help="PID of the running Python process to sample")
     capture.add_argument("--duration-s", type=int, default=None,
-                         help="how long to sample, in seconds (default 10)")
+                         help="how long to sample, in seconds (default 10)"
+                        )
     capture.add_argument("--sample-rate-hz", type=int, default=None,
-                         help="samples per second (default 100)")
+                         help="samples per second (default 100)"
+                        )
     capture.add_argument("--mode", choices=["wall", "cpu"], default=None,
-                         help="wall clock or CPU time sampling (default wall)")
-    capture.add_argument("--include-async", action=argparse.BooleanOptionalAction,
-                         default=None, help="also collect asyncio task stacks")
-    capture.add_argument("--out", type=Path, default=DEFAULT_ROOT,
-                         help="folder for capture artifacts (default ./artifacts)")
+                         help="wall clock or CPU time sampling (default wall)"
+                        )
+    capture.add_argument("--include-async", action=argparse.BooleanOptionalAction, default=None,
+                         help="also collect asyncio task stacks"
+                        )
+
     return parser
 
 
@@ -68,8 +71,10 @@ def config_from_args(args: argparse.Namespace) -> CaptureConfig:
     return CaptureConfig(pid=args.pid, **given)
 
 
-def track_threads(samples: Iterable[StackSample], threads: set[str]) -> Iterator[StackSample]:
-    """Pass samples through unchanged, noting each thread id on the way."""
+def collect(samples: Iterable[StackSample]) -> tuple[int, set[str]]:
+    """Drain the sampler; return how many samples and which threads were seen."""
+    count = 0
+    threads: set[str] = set()
     for s in samples:
         threads.add(s.thread_id)
         yield s
@@ -112,8 +117,14 @@ def main(
             print(f"INVALID_CONFIG: {err}", file=sys.stderr)
             return EXIT_CONFIG
 
-        # 3. attach + sample, streaming straight to disk
-        store = ProfileStore(args.out)
+        # 2b. backend support: also the user's flags, so fail before attaching
+        try:
+            check_supported(config)
+        except AttachError as err:
+            print(f"{err.detail.code}: {err.detail.message}", file=sys.stderr)
+            return EXIT_CONFIG
+
+        # 3. attach + sample: any AttachError is a runtime failure
         stats = CaptureStats()
         capture_id = uuid.uuid4().hex
         created_at = utc_now()

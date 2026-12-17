@@ -9,11 +9,34 @@ Never deploy this app: some routes exist to misbehave on purpose.
 import os
 from typing import Annotated
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 
 from simulator import workloads
 
 app = FastAPI(title="TachyonPulse target simulator")
+
+@app.get("/threaded")
+async def threaded(
+    iterations: Annotated[
+        int, Query(ge=1, le=workloads.MAX_CPU_ITERATIONS)
+    ] = workloads.DEFAULT_CPU_ITERATIONS,
+) -> dict[str, object]:
+    return await workloads.threaded_request(iterations)
+
+@app.post("/leak")
+async def leak(
+    size_kb: Annotated[int, Query(ge=1, le=workloads.MAX_LEAK_KB)] = workloads.DEFAULT_LEAK_KB,
+) -> dict[str, int]:
+    try:
+        return workloads.leak_request(size_kb)
+    except workloads.RetentionCapExceeded:
+        raise HTTPException(
+            status_code=409, detail="retention cap reached; POST /reset first"
+        ) from None
+
+@app.post("/reset")
+async def reset() -> dict[str, int]:
+    return workloads.reset_retained()
 
 
 @app.get("/health")
