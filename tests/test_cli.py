@@ -3,6 +3,9 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+import json
+
+import pytest
 
 import pytest
 
@@ -16,7 +19,7 @@ from tachyonpulse.cli import (
     format_summary,
     main,
 )
-from tachyonpulse.contracts import ErrorDetail
+from tachyonpulse.contracts import ErrorDetail, Frame, StackSample
 from tachyonpulse.sampler.preflight import AttachError
 from tachyonpulse.sampler.tachyon import CaptureStats
 
@@ -38,6 +41,7 @@ def test_capture_parses_pid_and_defaults():
     assert args.sample_rate_hz is None
     assert args.mode is None
     assert args.include_async is None
+    assert str(args.out) == "artifacts"
 
 
 def test_all_flags_parse():
@@ -73,14 +77,28 @@ def test_bad_shape_is_config_error(argv):
 
 # --- fakes for main() ------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def run_in_tmp(tmp_path, monkeypatch):
+    # every test gets an empty working dir, so ./artifacts lands in tmp
+    monkeypatch.chdir(tmp_path)
+
+
+def make_sample(capture_id, i, thread="t1"):
+    return StackSample(
+        capture_id=capture_id, sample_index=i, observed_at_ns=i,
+        thread_id=thread, task_id=None, stack_kind="thread",
+        task_state="unknown", frames=(Frame("main", "app.py", 1),),
+    )
+
+
 def fake_attach(pid):
     return object()                          # pretend unwinder
 
 
 def fake_sample(unwinder, config, capture_id, stop_event, stats):
     stats.ticks = 2
-    yield SimpleNamespace(thread_id="t1")
-    yield SimpleNamespace(thread_id="t1")    # same thread twice: set dedupes
+    yield make_sample(capture_id, 0)
+    yield make_sample(capture_id, 1)         # same thread twice: set dedupes
 
 
 def denied(pid):
@@ -154,13 +172,46 @@ def test_summary_counts_drops():
 
 def test_target_exit_mid_capture_is_runtime_error(capsys):
     def dying_sample(unwinder, config, capture_id, stop_event, stats):
-        yield SimpleNamespace(thread_id="t1")
+        yield make_sample(capture_id, 0)
         stats.target_exited = True
 
     assert run("capture", "--pid", "1", sample=dying_sample) == EXIT_RUNTIME
     out = capsys.readouterr()
     assert "samples: 1" in out.out             # partial result still shown
     assert "TARGET_NOT_FOUND" in out.err
+
+def interrupt_mid_stream(unwinder, config, capture_id, stop_event, stats):
+    yield make_sample(capture_id, 0)
+    raise KeyboardInterrupt                  # generator: fires inside write_samples
+
+
+def crash_mid_stream(unwinder, config, capture_id, stop_event, stats):
+    yield make_sample(capture_id, 0)
+    raise ValueError("parser bug")
+
+
+def only_summary(tmp_path):
+    (capture_dir,) = tmp_path.iterdir()      # exactly one capture folder
+    return json.loads((capture_dir / "summary.json").read_text())
+
+
+def test_ctrl_c_mid_capture_writes_cancelled_summary(tmp_path):
+    code = run("capture", "--pid", "1", "--out", str(tmp_path),
+               sample=interrupt_mid_stream)
+    assert code == EXIT_INTERRUPTED
+    summary = only_summary(tmp_path)
+    assert summary["status"] == "cancelled"
+    assert summary["sample_count"] == 0
+
+
+def test_unexpected_error_mid_capture_writes_failed_summary(tmp_path, capsys):
+    code = run("capture", "--pid", "1", "--out", str(tmp_path),
+               sample=crash_mid_stream)
+    assert code == EXIT_RUNTIME
+    summary = only_summary(tmp_path)
+    assert summary["status"] == "failed"
+    assert summary["error"]["code"] == "INTERNAL_ERROR"
+    assert "parser bug" not in capsys.readouterr().err   # type name only, no message
 
 
 @pytest.mark.parametrize("argv, expected", [

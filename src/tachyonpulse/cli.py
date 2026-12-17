@@ -1,4 +1,9 @@
-"""Command-line entry point: tachyonpulse capture --pid N ..."""
+"""Command-line entry point: tachyonpulse capture --pid N ...
+
+Exit codes: 0 completed, 1 runtime failure, 2 invalid config, 130 interrupted.
+Every capture that gets past config writes artifacts/<capture_id>/summary.json,
+including failed ones, so the reason for a failure is kept on disk.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +11,19 @@ import argparse
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Iterator, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
-from tachyonpulse.contracts import CaptureConfig, InvalidConfig, StackSample
+from tachyonpulse.contracts import (
+    CaptureConfig,
+    CaptureSummary,
+    ErrorDetail,
+    InvalidConfig,
+    StackSample,
+)
+from tachyonpulse.profiles.store import DEFAULT_ROOT, ProfileStore
 from tachyonpulse.sampler.preflight import AttachError, open_unwinder
 from tachyonpulse.sampler.tachyon import CaptureStats, check_supported, sample_threads
 
@@ -19,14 +33,14 @@ EXIT_RUNTIME = 1
 EXIT_CONFIG = 2
 EXIT_INTERRUPTED = 130
 
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="tachyonpulse")
     sub = parser.add_subparsers(dest="command", required=True)
 
     capture = sub.add_parser("capture", help="sample a running Python process")
     capture.add_argument("--pid", type=int, required=True,
-                          help="PID of the running Python process to sample"
-                        )
+                         help="PID of the running Python process to sample")
     capture.add_argument("--duration-s", type=int, default=None,
                          help="how long to sample, in seconds (default 10)"
                         )
@@ -39,8 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--include-async", action=argparse.BooleanOptionalAction, default=None,
                          help="also collect asyncio task stacks"
                         )
-
+    capture.add_argument("--out", type=Path, default=DEFAULT_ROOT,
+                         help="folder for capture artifacts (default ./artifacts)"
+                         )
+    
     return parser
+
 
 def config_from_args(args: argparse.Namespace) -> CaptureConfig:
     """Pass only the flags the user typed; CaptureConfig owns defaults and ranges."""
@@ -56,14 +74,16 @@ def config_from_args(args: argparse.Namespace) -> CaptureConfig:
     return CaptureConfig(pid=args.pid, **given)
 
 
-def collect(samples: Iterable[StackSample]) -> tuple[int, set[str]]:
-    """Drain the sampler; return how many samples and which threads were seen."""
-    count = 0
-    threads: set[str] = set()
+def track_threads(samples: Iterable[StackSample], threads: set[str]) -> Iterator[StackSample]:
+    """Pass samples through unchanged, noting each thread id on the way."""
     for s in samples:
-        count += 1
         threads.add(s.thread_id)
-    return count, threads
+        yield s
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
 
 def format_summary(capture_id: str, count: int, threads: set[str],
                    stats: CaptureStats) -> str:
@@ -89,7 +109,7 @@ def main(
         try:
             args = build_parser().parse_args(argv)
         except SystemExit as err:
-            return int(err.code or 0)   #--help with 0, bad input gives 2
+            return int(err.code or 0)      # --help gives 0, bad input gives 2
 
         # 2. meaning: ranges checked by CaptureConfig
         try:
@@ -106,28 +126,76 @@ def main(
             return EXIT_CONFIG
 
         # 3. attach + sample: any AttachError is a runtime failure
+        store = ProfileStore(args.out)
         stats = CaptureStats()
         capture_id = uuid.uuid4().hex
+        created_at = utc_now()
+        threads: set[str] = set()
+        count = 0
+        started_at: str | None = None
+        error: ErrorDetail | None = None
+        interrupted = False
         try:
             unwinder = attach(config.pid)
-            count, threads = collect(
-                sample(unwinder, config, capture_id, threading.Event(), stats)
-            )
+            started_at = utc_now()
+            samples = sample(unwinder, config, capture_id, threading.Event(), stats)
+            try:
+                count = store.write_samples(capture_id, track_threads(samples, threads))
+            except OSError:
+                # only the disk write: the sampler handles its own read errors
+                error = ErrorDetail("INTERNAL_ERROR", "could not write capture samples", False)
         except AttachError as err:
-            print(f"{err.detail.code}: {err.detail.message}", file=sys.stderr)
+            error = err.detail
+        except KeyboardInterrupt:
+            # samples are discarded (store is all-or-nothing); summary still written
+            interrupted = True
+        except Exception as err:
+            # type name only, never str(err): it may hold paths
+            error = ErrorDetail("INTERNAL_ERROR", f"unexpected {type(err).__name__}", False)
+        except OSError:
+            # the sampler handles its own read errors, so this is our disk
+            error = ErrorDetail("INTERNAL_ERROR", "could not write capture samples", False)
+
+        # 4. target died mid-capture: samples are kept, but it's not "completed"
+        if error is None and stats.target_exited:
+            error = ErrorDetail("TARGET_NOT_FOUND", "target exited during capture", False)
+
+        # 5. always record the outcome
+        summary = CaptureSummary(
+            capture_id=capture_id,
+            config=config,
+            status="cancelled" if interrupted else "failed" if error else "completed",
+            created_at=created_at,
+            started_at=started_at,
+            finished_at=utc_now(),
+            sample_count=count,
+            dropped_sample_count=stats.dropped,
+            effective_sample_rate_hz=stats.effective_rate_hz,
+            error=error,
+        )
+        try:
+            summary_path = store.write_summary(summary)
+        except OSError:
+            print("INTERNAL_ERROR: could not write capture summary", file=sys.stderr)
             return EXIT_RUNTIME
 
         print(format_summary(capture_id, count, threads, stats))
-
-        # 4. target died mid-capture: we keep what we got, but it's not "completed"
-        if stats.target_exited:
-            print("TARGET_NOT_FOUND: target exited during capture", file=sys.stderr)
+        print(f"  artifacts: {summary_path.parent}")
+        if interrupted:
+            print("interrupted", file=sys.stderr)
+            return EXIT_INTERRUPTED
+        if error:
+            print(f"{error.code}: {error.message}", file=sys.stderr)
             return EXIT_RUNTIME
         return EXIT_OK
 
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return EXIT_INTERRUPTED
+    except Exception as err:
+        # a bug: type name only, no message or traceback (may hold paths)
+        print(f"INTERNAL_ERROR: unexpected {type(err).__name__}", file=sys.stderr)
+        return EXIT_RUNTIME
 
 
 if __name__ == "__main__":
