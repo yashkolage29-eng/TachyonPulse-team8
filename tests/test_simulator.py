@@ -17,6 +17,13 @@ client = TestClient(app)
 NORMAL_AWAIT_CHAIN = ["normal", "normal_request", "load_data", "query_backend"]
 BLOCKED_CALL_CHAIN = ["blocked", "blocked_request", "load_report", "hidden_blocker"]
 CPU_CALL_CHAIN = ["cpu", "cpu_request", "sum_of_squares"]
+THREADED_CALL_CHAIN = ["threaded", "threaded_request", "thread_worker", "sum_of_squares"]
+LEAK_CALL_CHAIN = ["leak", "leak_request"]
+
+@pytest.fixture(autouse=True)
+def clear_retained():
+    yield
+    workloads.reset_retained()
 
 
 async def time_concurrent_gets(path: str, requests: int) -> float:
@@ -100,3 +107,44 @@ def test_blocked_stalls_event_loop_unlike_normal():
     blocked_elapsed = asyncio.run(time_concurrent_gets("/blocked", requests))
 
     assert blocked_elapsed > 3 * normal_elapsed
+
+
+def test_threaded_runs_jobs_on_named_pool_threads():
+    response = client.get("/threaded", params={"iterations": 4})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["jobs"] == workloads.THREAD_POOL_WORKERS
+    assert all(name.startswith("sim-worker") for name in body["threads"])
+
+@pytest.mark.parametrize("iterations", [0, workloads.MAX_CPU_ITERATIONS + 1])
+def test_threaded_rejects_iterations_outside_bounds(iterations):
+    assert client.get("/threaded", params={"iterations": iterations}).status_code == 422
+
+def test_leak_accumulates_retained_memory():
+    client.post("/leak", params={"size_kb": 64})
+    response = client.post("/leak", params={"size_kb": 64})
+
+    assert response.status_code == 200
+    assert response.json() == {"retained_kb": 128}
+
+def test_leak_rejects_past_cap_without_retaining():
+    cap_kb = workloads.MAX_RETAINED_BYTES // 1024
+    for _ in range(cap_kb // workloads.MAX_LEAK_KB):
+        assert client.post("/leak", params={"size_kb": workloads.MAX_LEAK_KB}).status_code == 200
+
+    response = client.post("/leak", params={"size_kb": 1})
+
+    assert response.status_code == 409
+    assert workloads.retained_bytes() == workloads.MAX_RETAINED_BYTES
+
+@pytest.mark.parametrize("size_kb", [0, workloads.MAX_LEAK_KB + 1])
+def test_leak_rejects_size_outside_bounds(size_kb):
+    assert client.post("/leak", params={"size_kb": size_kb}).status_code == 422
+
+def test_reset_frees_retained_memory():
+    client.post("/leak", params={"size_kb": 64})
+
+    response = client.post("/reset")
+    assert response.json() == {"freed_kb": 64}
+    assert workloads.retained_bytes() == 0
