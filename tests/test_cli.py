@@ -4,8 +4,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 import json
-
-import pytest
+from collections import Counter
 
 import pytest
 
@@ -160,14 +159,14 @@ def test_cpu_mode_keeps_explicit_async_request():
 
 
 def test_summary_with_zero_ticks_does_not_divide_by_zero():
-    text = format_summary("abc", 0, set(), CaptureStats())
+    text = format_summary("abc", 0, Counter(), CaptureStats())
     assert "dropped 0, 0.0%" in text
     assert "rate:    n/a" in text
 
 
 def test_summary_counts_drops():
     stats = CaptureStats(ticks=10, dropped=2)
-    assert "dropped 2, 20.0%" in format_summary("abc", 8, {"t1", "t2"}, stats)
+    assert "dropped 2, 20.0%" in format_summary("abc", 8, Counter({"t1": 4, "t2": 4}), stats)
 
 
 def test_target_exit_mid_capture_is_runtime_error(capsys):
@@ -263,4 +262,31 @@ def test_slow_capture_warns_in_summary_and_stderr(tmp_path, capsys):
 
 def test_summary_shows_late_ticks():
     stats = CaptureStats(ticks=10, dropped=2, late_ticks=3)
-    assert "dropped 2, 20.0%; late 3" in format_summary("abc", 8, {"t1"}, stats)
+    assert "dropped 2, 20.0%; late 3" in format_summary("abc", 8, Counter({"t1": 8}), stats)
+
+def test_summary_lists_threads_busiest_first():
+    threads = Counter({"a": 1, "b": 5, "c": 3})
+    text = format_summary("abc", 9, threads, CaptureStats())
+    assert "from 3 thread(s)" in text
+    assert text.index("thread b: 5") < text.index("thread c: 3") < text.index("thread a: 1")
+
+
+def test_summary_caps_thread_lines():
+    threads = Counter({f"t{i}": i + 1 for i in range(8)})
+    text = format_summary("abc", 36, threads, CaptureStats())
+    assert text.count("    thread ") == 5
+    assert "... 3 more thread(s)" in text
+
+
+def test_capture_counts_records_per_thread(tmp_path, capsys):
+    def two_thread_sample(unwinder, config, capture_id, stop_event, stats):
+        for i, tid in enumerate(["1", "2", "1"]):
+            yield StackSample(capture_id, i, i, tid, None, "thread", "unknown",
+                              (Frame("work", "app.py", 1),))
+    code = main(["capture", "--pid", str(os.getpid()), "--out", str(tmp_path)],
+                attach=lambda pid: None, sample=two_thread_sample)
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "samples: 3 from 2 thread(s)" in out
+    assert "thread 1: 2" in out and "thread 2: 1" in out
+
