@@ -251,6 +251,48 @@ Effective rate (and dropped ticks), 3 s captures:
   load), not the number of threads. The spinning threads keep a shallow
   stack that does not change.
 
+### Day 7 multiple threads (2026-12-18, macOS arm64, uv CPython 3.15.3)
+
+Implemented in `src/tachyonpulse/cli.py` (records per thread) and
+`tests/test_tachyon.py` (real multi-thread capture). Experiment target:
+`examples/thread_churn.py`.
+
+- The CLI summary lists records per thread, busiest first, capped at 5
+  lines (`... N more thread(s)`). Display only, no contract change; full
+  per-thread data stays in `samples.ndjson`.
+- The backend `thread_id` equals `threading.get_native_id()` (the OS
+  thread id) on macOS, checked with a 3-thread self-attach. Linux not
+  verified (expected: kernel TID).
+- `test_real_capture_keeps_each_thread_separate`: self-attach with 3
+  workers parked in differently named functions. Every worker id appears,
+  and each record holds its own worker's function and no other worker's.
+  Passed 5 of 5 repeat runs (~0.06 s each).
+- Drop experiment: `thread_churn.py` threads descend to a stack depth;
+  steady threads stay at the bottom, churning threads unwind and rebuild
+  their stack continuously. Three 3 s captures per row at 100 Hz.
+  Run: `sudo .venv/bin/tachyonpulse capture --pid PID --duration-s 3`.
+
+| Row | Threads (workers + main) | Depth | Stack | Dropped ticks | Records per good tick |
+|---|---|---|---|---|---|
+| 1 | 8 + 1 | 3 | steady | 0, 0, 0 (0%) | 9 |
+| 2 | 8 + 1 | 40 | steady | 0, 0, 0 (0%) | 9 |
+| 3 | 8 + 1 | 40 | churn | 47, 46, 48 (15.3-16.1%) | 9 |
+| 4 | 1 + 1 | 40 | churn | 49, 52, 69 (16.4-23.0%) | 2 |
+
+- Depth alone does not cause drops (rows 1, 2). Churn does (row 2 vs 3).
+  At equal churn, one thread dropped as much as eight or more (row 4 vs
+  3). On this GIL build drops follow stack churn, not thread count: only
+  one thread runs Python at a time, so more threads do not mean more
+  stack changes per second. This explains Day 3 (21% with a churning
+  asyncio main thread) and Day 6 (0% with 9 steady threads). The Day 3
+  reading that drops grow with thread count was wrong. Free-threaded
+  builds were not tested.
+- A drop loses the whole tick: every good tick held a record from every
+  thread and no tick was partial. One churning thread therefore costs
+  samples for every quiet thread in the same process.
+- The effective rate held at 99.2-100.0 Hz; the 10% drop warning fired in
+  rows 3 and 4 as designed.
+
 ## Decision
 
 1. Pin uv-managed python-build-standalone CPython 3.15.3 for all
@@ -276,13 +318,11 @@ Effective rate (and dropped ticks), 3 s captures:
 - Linux verification on the pinned build, including permissions
   (macOS verified Day 2).
 - Task id stability (memory-address ids) — P2.
-- ~21-25% read errors with multiple threads: measure drop rate against
-  thread count and overhead in the Day 9 audit (Tachyon's `--blocking`
-  lowers errors but pauses the target). Errors map to
-  `dropped_sample_count`. Day 6 saw 0% with 9 shallow, unchanging
-  threads and 2-5% with one deep, busy thread: test in Day 7 whether
-  drops follow stack churn rather than thread count (many threads with
-  deep, changing stacks).
+- Dropped ticks follow stack churn, not thread count (Day 7, GIL build).
+  Candidates for Day 8/9: retry a failed read once within the same tick,
+  or Tachyon's `--blocking` (fewer errors but pauses the target). Measure
+  against overhead in the Day 9 audit. Errors map to
+  `dropped_sample_count`. Free-threaded build untested.
 - Warning thresholds (rate below 90%, drops at 10% or more) are first
   guesses; revisit them with the Day 9 overhead audit numbers.
 - Why the running task is absent from the async view; whether the
