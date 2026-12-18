@@ -47,6 +47,20 @@ class CaptureStats:
             return None
         return self.ticks * NS_PER_S / elapsed_ns
 
+def check_supported(config: CaptureConfig) -> None:
+    """Raise now, before attach, if the backend cannot serve this config.
+
+    A plain function, not a generator: callers get the error immediately.
+    """
+    if config.mode == "cpu" and config.include_async:
+        # ADR 0001 decision 4: rejected before any sampling (HTTP 422).
+        raise AttachError(ErrorDetail(
+            code="UNSUPPORTED_CAPABILITY",
+            message="cpu mode cannot be combined with async stacks",
+            retryable=False,
+        ))
+
+
 def sample_threads(
         unwinder: Any,
         config: CaptureConfig,
@@ -55,14 +69,7 @@ def sample_threads(
         stats: CaptureStats,
         clock: Callable[[], int] = time.monotonic_ns,
 ) -> Iterator[StackSample]:
-    """Yield thread samples and, when requested, separate task samples."""
-    if config.mode == "cpu" and config.include_async:
-        # ADR 0001 decision 4: rejected before any sampling (HTTP 422).
-        raise AttachError(ErrorDetail(
-            code="UNSUPPORTED_CAPABILITY",
-            message="cpu mode cannot be combined with async stacks",
-            retryable= False,
-        ))
+    check_supported(config)
 
     async_getter = getattr(unwinder, "get_all_awaited_by", None)
     if config.include_async and not callable(async_getter):
@@ -83,11 +90,7 @@ def sample_threads(
             observed_at_ns = clock()
             try:
                 raw = unwinder.get_stack_trace()
-                raw_async = (
-                    async_getter()
-                    if config.include_async
-                    else None
-                )
+                raw_async = async_getter() if config.include_async else None
             except (OSError, RuntimeError):
                 if not target_exists(config.pid):
                     stats.target_exited = True
@@ -122,39 +125,3 @@ def sample_threads(
     finally:
         # Runs on normal end, early stop, gen.close() and exceptions.
         stats.finished_ns = clock()
-
-if __name__ == "__main__":
-    # Manual smoke run (needs sudo on macOS). Replaced by the Day 4 CLI.
-    import sys
-    from collections import Counter
-
-    from tachyonpulse.sampler.preflight import open_unwinder
-
-    pid = int(sys.argv[1])
-    duration_s = int(sys.argv[2]) if len(sys.argv) > 2 else 5
-    config = CaptureConfig(pid=pid, duration_s=duration_s, include_async=False)
-    stats = CaptureStats()
-    per_thread: Counter[str] = Counter()
-    leaves: Counter[str] = Counter()
-    expected_index = 0
-    try:
-        unwinder = open_unwinder(pid)
-        for s in sample_threads(unwinder, config, "smoke", threading.Event(), stats):
-            assert s.sample_index == expected_index, "index gap"
-            expected_index += 1
-            per_thread[s.thread_id] += 1
-            leaf = s.frames[-1]
-            leaves[f"{leaf.function_name}:{leaf.line_number}"] += 1
-    except AttachError as err:
-        print(f"{err.detail.code}: {err.detail.message}")
-        sys.exit(1)
-
-    print(f"ticks={stats.ticks} dropped={stats.dropped} "
-          f"drop_rate={stats.dropped / max(stats.ticks, 1):.1%} "
-          f"effective_rate_hz={stats.effective_rate_hz or 0:.2f} "
-          f"records={expected_index} target_exited={stats.target_exited}")
-    print("records per thread:", dict(per_thread))
-    print("top leaf frames:")
-    for name, count in leaves.most_common(8):
-        print(f"  {count:5d}  {name}")
-
