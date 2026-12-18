@@ -1,0 +1,33 @@
+[
+  {
+    "thread_id": 7,
+    "awaited_by": [
+      {
+        "task_id": 42,
+        "task_state": "suspended",
+        "coroutine_stack": [
+          {
+            "call_stack": [
+              {"funcname": "deepest_wait", "filename": "service.py", "location": {"lineno": 32}},
+              {"funcname": "middle_wait", "filename": "service.py", "location": {"lineno": 24}},
+              {"funcname": "outer_wait", "filename": "service.py", "location": {"lineno": 18}}
+            ]
+          }
+        ],
+        "awaited_by": [
+          {"funcname": "waiter_coroutine", "filename": "asyncio/locks.py", "location": {"lineno": 213}}
+        ]
+      },
+      {
+        "task_state": "backend-specific-state",
+        "coroutine_stack": [
+          {
+            "call_stack": [
+              {"funcname": "peer_wait", "filename": "service.py", "location": {"lineno": 47}}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]
