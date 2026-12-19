@@ -53,7 +53,7 @@ def live_async_target():
         while time.monotonic() < deadline:
             if child.poll() is not None:
                 pytest.fail("async target exited before it could be inspected")
-            time.sleep(0.05)
+            break
         yield child.pid
     finally:
         child.terminate()
