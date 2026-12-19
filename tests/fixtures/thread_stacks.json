@@ -1,0 +1,16 @@
+[
+  {
+    "interpreter_id": 0,
+    "threads": [
+      {
+        "thread_id": 7,
+        "status": 0,
+        "frame_info": [
+          {"funcname": "worker_leaf", "filename": "service.py", "location": {"lineno": 32}},
+          {"funcname": "worker_parent", "filename": "service.py", "location": {"lineno": 18}}
+        ]
+      },
+      {"thread_id": 8, "status": 0, "frame_info": []}
+    ]
+  }
+]
