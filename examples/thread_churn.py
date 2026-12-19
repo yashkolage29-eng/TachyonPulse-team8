@@ -1,4 +1,3 @@
-
 """Drop-rate experiment target: N threads with a chosen stack depth and churn.
 
 Day 7 question (ADR 0001): do dropped ticks follow thread count or stack
@@ -21,12 +20,12 @@ import random
 import threading
 import time
 
-def descend(n: int, botttom) -> None:
+def descend(n: int, bottom) -> None:
     """Recurse n frames deep, then call bottom(). Each level is one frame."""
     if n <= 0:
-        botttom()
+        bottom()
     else:
-        descend(n - 1, botttom)
+        descend(n - 1, bottom)
 
 def small_work() -> None:
     sum(range(50))

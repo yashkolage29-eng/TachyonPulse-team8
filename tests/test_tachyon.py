@@ -182,6 +182,10 @@ def test_rate_below_90_percent_warns():
     assert "100 Hz" in warning
     assert "20 of 80 ticks late" in warning
 
+def test_low_rate_without_late_ticks_omits_late_count():
+    (warning,) = rate_warnings(RATE_100, stats_for(80))
+    assert "below requested" in warning
+    assert "ticks late" not in warning
 
 def test_high_drop_rate_warns():
     (warning,) = rate_warnings(RATE_100, stats_for(100, dropped=15))

@@ -260,6 +260,20 @@ def test_slow_capture_warns_in_summary_and_stderr(tmp_path, capsys):
     assert "below requested" in warning
     assert "warning: effective rate" in capsys.readouterr().err
 
+def test_cancelled_capture_gets_no_rate_warning(tmp_path, capsys):
+    def slow_then_ctrl_c(unwinder, config, capture_id, stop_event, stats):
+        stats.ticks, stats.late_ticks = 10, 10
+        stats.started_ns, stats.finished_ns = 0, NS_PER_S // 5   # 50 Hz of 100, 0.2 s
+        yield make_sample(capture_id, 0)
+        raise KeyboardInterrupt
+
+    code = run("capture", "--pid", "1", "--out", str(tmp_path), sample=slow_then_ctrl_c)
+    assert code == EXIT_INTERRUPTED
+    summary = only_summary(tmp_path)
+    assert summary["status"] == "cancelled"
+    assert summary["warnings"] == []
+    assert "warning:" not in capsys.readouterr().err
+
 def test_summary_shows_late_ticks():
     stats = CaptureStats(ticks=10, dropped=2, late_ticks=3)
     assert "dropped 2, 20.0%; late 3" in format_summary("abc", 8, Counter({"t1": 8}), stats)

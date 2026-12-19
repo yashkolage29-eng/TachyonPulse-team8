@@ -167,12 +167,13 @@ def main(
         if error is None and stats.target_exited:
             error = ErrorDetail("TARGET_NOT_FOUND", "target exited during capture", False)
 
-        capture_warnings = rate_warnings(config, stats)
+        status = "cancelled" if interrupted else "failed" if error else "completed"
+        capture_warnings = rate_warnings(config, stats) if status == "completed" else ()
         # 5. always record the outcome
         summary = CaptureSummary(
             capture_id=capture_id,
             config=config,
-            status="cancelled" if interrupted else "failed" if error else "completed",
+            status=status,
             created_at=created_at,
             started_at=started_at,
             finished_at=utc_now(),
