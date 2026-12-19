@@ -33,6 +33,7 @@ class CaptureStats:
 
     ticks: int = 0                       # sampling attempts, including dropped ones
     dropped: int = 0                     # ticks whose read failed
+    late_ticks: int = 0
     started_ns: int | None = None
     finished_ns: int | None = None
     target_exited: bool = False
@@ -45,6 +46,27 @@ class CaptureStats:
         if elapsed_ns <= 0:
             return None
         return self.ticks * NS_PER_S / elapsed_ns
+
+RATE_SHORTFALL = 0.9            #warn below 90% of requested rate
+DROP_WARN = 0.10                #warn at 10% or more dropped ticks
+
+def rate_warnings(config: CaptureConfig, stats:CaptureStats) -> tuple[str, ...]:
+    """Plain-text warnings about how well the requested rate was met.
+
+    Empty when there is nothing to say, including when no timing exists.
+    """
+    warnings: list[str] = []
+    rate = stats.effective_rate_hz
+    if rate is not None and rate < RATE_SHORTFALL * config.sample_rate_hz:
+        message = f"effective rate{rate:.1f} Hz is below requested {config.sample_rate_hz} Hz"
+        if stats.late_ticks:
+            message += f" ({stats.late_ticks} of {stats.ticks} ticks late)"
+        warnings.append(message)
+    if stats.ticks and stats.dropped / stats.ticks >= DROP_WARN:
+        warnings.append(
+            f"{stats.dropped} of {stats.ticks} ticks dropped (stack read errors)"
+        )
+    return tuple(warnings)
 
 def check_supported(config: CaptureConfig) -> None:
     """Raise now, before attach, if the backend cannot serve this config.
@@ -101,7 +123,8 @@ def sample_threads(
             next_tick += interval_ns
             now = clock()
             if next_tick < now:
-                next_tick = now #late: no catchup burst
+                stats.late_ticks += 1
+                next_tick = now             #late: no catchup burst
             stop_event.wait((next_tick - now) / NS_PER_S)
     finally:
         # Runs on normal end, early stop, gen.close() and exceptions.
