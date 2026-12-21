@@ -36,6 +36,11 @@ class AsyncAnalyzer:
         leaf_key = (leaf.function_name, leaf.file_path, leaf.line_number)
         identity = (sample.stack_kind, sample.thread_id, sample.task_id)
         previous = self._candidates.get(identity)
+        if previous is not None and sample.observed_at_ns <= previous.last_seen_ns:
+            # A duplicate or out-of-order timestamp cannot support a continuous
+            # observation span. Discard it instead of moving the clock backward.
+            self._candidates.pop(identity, None)
+            return
         if (previous is None or previous.leaf_key != leaf_key or
                 sample.observed_at_ns - previous.last_seen_ns > self._max_gap_ns):
             self._candidates[identity] = _Candidate(sample.observed_at_ns,

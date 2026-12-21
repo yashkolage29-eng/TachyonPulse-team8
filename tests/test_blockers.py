@@ -32,6 +32,12 @@ def test_gap_over_two_intervals_resets_candidate():
     a.observe(sample(0)); a.observe(sample(30_000_000))
     assert a.finish()==[]
 
+def test_out_of_order_sample_resets_candidate():
+    a=AsyncAnalyzer(threshold_ms=20,sample_rate_hz=100)
+    a.observe(sample(0)); a.observe(sample(20_000_000))
+    a.observe(sample(10_000_000)); a.observe(sample(30_000_000))
+    assert a.finish()==[]
+
 def test_changed_leaf_resets_candidate():
     a=AsyncAnalyzer(threshold_ms=20,sample_rate_hz=100)
     a.observe(sample(0,leaf="blocked_a")); a.observe(sample(10_000_000,leaf="blocked_b"))
