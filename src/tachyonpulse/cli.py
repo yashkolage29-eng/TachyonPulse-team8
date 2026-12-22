@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from collections import Counter
 
 from tachyonpulse.contracts import (
     CaptureConfig,
@@ -25,7 +26,7 @@ from tachyonpulse.contracts import (
 )
 from tachyonpulse.profiles.store import DEFAULT_ROOT, ProfileStore
 from tachyonpulse.sampler.preflight import AttachError, open_unwinder
-from tachyonpulse.sampler.tachyon import CaptureStats, check_supported, sample_threads
+from tachyonpulse.sampler.tachyon import CaptureStats, check_supported, rate_warnings, sample_threads
 
 # Exit codes
 EXIT_OK = 0
@@ -73,19 +74,27 @@ def config_from_args(args: argparse.Namespace) -> CaptureConfig:
         given["include_async"] = False
     return CaptureConfig(pid=args.pid, **given)
 
+MAX_THREAD_LINES = 5        # a capture can have dozens of threads; show the busiest
 
-def track_threads(samples: Iterable[StackSample], threads: set[str]) -> Iterator[StackSample]:
-    """Pass samples through unchanged, noting each thread id on the way."""
-    for s in samples:
-        threads.add(s.thread_id)
-        yield s
+def format_thread_lines(threads: Counter[str]) -> list[str]:
+    """One line per thread, most records first, capped at MAX_THREAD_LINES."""
+    lines = [f"    thread {tid}: {n}" for tid, n in threads.most_common(MAX_THREAD_LINES)]
+    hidden = len(threads) - MAX_THREAD_LINES
+    if hidden > 0:
+        lines.append(f"    ... {hidden} more thread(s)")
+    return lines
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+def track_threads(samples: Iterable[StackSample], threads: Counter[str]) -> Iterator[StackSample]:
+    """Pass samples through unchanged, counting records per thread id."""
+    for s in samples:
+        threads[s.thread_id] += 1
+        yield s
 
-def format_summary(capture_id: str, count: int, threads: set[str],
+def format_summary(capture_id: str, count: int, threads: Counter[str],
                    stats: CaptureStats) -> str:
     """Pure function: numbers in, text out. No printing, easy to test."""
     drop = stats.dropped / stats.ticks if stats.ticks else 0.0
@@ -93,7 +102,8 @@ def format_summary(capture_id: str, count: int, threads: set[str],
     lines = [
         f"capture {capture_id}",
         f"  samples: {count} from {len(threads)} thread(s)",
-        f"  ticks:   {stats.ticks} (dropped {stats.dropped}, {drop:.1%})",
+        *format_thread_lines(threads),
+        f"  ticks:   {stats.ticks} (dropped {stats.dropped}, {drop:.1%}; late {stats.late_ticks})",
         f"  rate:    {rate:.1f} Hz" if rate is not None else "  rate:    n/a",
     ]
     return "\n".join(lines)
@@ -130,7 +140,7 @@ def main(
         stats = CaptureStats()
         capture_id = uuid.uuid4().hex
         created_at = utc_now()
-        threads: set[str] = set()
+        threads: Counter[str] = Counter()
         count = 0
         started_at: str | None = None
         error: ErrorDetail | None = None
@@ -152,25 +162,25 @@ def main(
         except Exception as err:
             # type name only, never str(err): it may hold paths
             error = ErrorDetail("INTERNAL_ERROR", f"unexpected {type(err).__name__}", False)
-        except OSError:
-            # the sampler handles its own read errors, so this is our disk
-            error = ErrorDetail("INTERNAL_ERROR", "could not write capture samples", False)
 
         # 4. target died mid-capture: samples are kept, but it's not "completed"
         if error is None and stats.target_exited:
             error = ErrorDetail("TARGET_NOT_FOUND", "target exited during capture", False)
 
+        status = "cancelled" if interrupted else "failed" if error else "completed"
+        capture_warnings = rate_warnings(config, stats) if status == "completed" else ()
         # 5. always record the outcome
         summary = CaptureSummary(
             capture_id=capture_id,
             config=config,
-            status="cancelled" if interrupted else "failed" if error else "completed",
+            status=status,
             created_at=created_at,
             started_at=started_at,
             finished_at=utc_now(),
             sample_count=count,
             dropped_sample_count=stats.dropped,
             effective_sample_rate_hz=stats.effective_rate_hz,
+            warnings= capture_warnings,
             error=error,
         )
         try:
@@ -181,6 +191,8 @@ def main(
 
         print(format_summary(capture_id, count, threads, stats))
         print(f"  artifacts: {summary_path.parent}")
+        for warning in capture_warnings:
+            print(f"warning: {warning}", file=sys.stderr)
         if interrupted:
             print("interrupted", file=sys.stderr)
             return EXIT_INTERRUPTED
