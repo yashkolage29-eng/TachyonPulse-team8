@@ -23,6 +23,7 @@ class CaptureStats:
 
     ticks: int = 0                       # sampling attempts, including dropped ones
     dropped: int = 0                     # ticks whose read failed
+    async_dropped: int = 0               # async reads that failed; the thread sample is kept
     late_ticks: int = 0
     started_ns: int | None = None
     finished_ns: int | None = None
