@@ -76,13 +76,42 @@ def test_samples_in_one_tick_share_timestamp_and_time_moves_forward():
     assert samples[2].observed_at_ns > samples[1].observed_at_ns
 
 
-def test_failed_read_is_dropped_and_capture_continues():
+def test_all_attempts_fail_drops_tick_and_capture_continues():
     stop = threading.Event()
-    unwinder = FakeUnwinder([raw_tick(1), OSError("read"), raw_tick(1)], stop, stop_after=3)
+    script = [raw_tick(1), OSError("a"), OSError("b"), OSError("c"), raw_tick(1)]
+    unwinder = FakeUnwinder(script, stop, stop_after=5)
     samples, stats = run(unwinder, stop)
+    assert unwinder.calls == 5           # 1 + 3 attempts + 1
     assert stats.ticks == 3
     assert stats.dropped == 1
+    assert stats.retries == 2
+    assert stats.recovered == 0
     assert [s.sample_index for s in samples] == [0, 1]
+
+
+def test_retry_recovers_failed_read_in_same_tick():
+    stop = threading.Event()
+    script = [raw_tick(1), RuntimeError("read"), raw_tick(1)]
+    unwinder = FakeUnwinder(script, stop, stop_after=3)
+    samples, stats = run(unwinder, stop)
+    assert unwinder.calls == 3
+    assert stats.ticks == 2
+    assert stats.dropped == 0
+    assert stats.retries == 1
+    assert stats.recovered == 1
+    assert [s.sample_index for s in samples] == [0, 1]
+
+
+def test_last_attempt_recovers_tick():
+    stop = threading.Event()
+    script = [raw_tick(1), OSError("a"), RuntimeError("b"), raw_tick(1)]
+    unwinder = FakeUnwinder(script, stop, stop_after=4)
+    samples, stats = run(unwinder, stop)
+    assert stats.ticks == 2
+    assert stats.dropped == 0
+    assert stats.retries == 2
+    assert stats.recovered == 1
+    assert len(samples) == 2
 
 
 def test_target_exit_ends_capture(monkeypatch):
@@ -93,6 +122,7 @@ def test_target_exit_ends_capture(monkeypatch):
     assert stats.target_exited
     assert len(samples) == 1
     assert unwinder.calls == 2
+    assert stats.recovered == 0
     assert stats.finished_ns is not None
 
 

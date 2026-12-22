@@ -304,3 +304,7 @@ def test_capture_counts_records_per_thread(tmp_path, capsys):
     assert "samples: 3 from 2 thread(s)" in out
     assert "thread 1: 2" in out and "thread 2: 1" in out
 
+def test_summary_shows_retries():
+    stats = CaptureStats(ticks=10, dropped=1, retries=4, recovered=3)
+    text = format_summary("abc", 9, Counter({"t1": 9}), stats)
+    assert "retried 4, recovered 3" in text

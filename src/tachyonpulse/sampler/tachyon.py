@@ -6,9 +6,11 @@
 - The loop is a lazy generator: while the consumer handles a sample the
   loop is paused, so a slow consumer lowers the effective rate. A bounded
   buffer between sampler and consumer is planned for Day 8.
-- A failed read (OSError/RuntimeError) is a dropped tick and the capture
-  continues; the ADR measured ~25% read errors in thread mode. If the
-  target no longer exists the capture ends with target_exited set.
+- A failed read (OSError/RuntimeError) is retried in the same tick, up to
+  READ_ATTEMPTS reads in total: failures are races with a changing stack
+  (Day 8 probe: 13.4% fail on 1 read, 1.7% on 2, 0.1% on 3). A tick whose
+  reads all fail is dropped and the capture continues. If the target no
+  longer exists the capture ends with target_exited set, without retrying.
 - Thread stacks only. Task stacks arrive with P2's await-chain
   normalization; include_async is currently served thread-only.
 """
@@ -37,6 +39,8 @@ class CaptureStats:
     started_ns: int | None = None
     finished_ns: int | None = None
     target_exited: bool = False
+    retries: int = 0                #extra reads after a failed read
+    recovered: int = 0              #ticks saved by a retry
 
     @property
     def effective_rate_hz(self) -> float | None:
@@ -49,6 +53,29 @@ class CaptureStats:
 
 RATE_SHORTFALL = 0.9            #warn below 90% of requested rate
 DROP_WARN = 0.10                #warn at 10% or more dropped ticks
+READ_ATTEMPTS = 3               # reads per tick at most; Day 8 probe: 0.1% dropped
+
+def _retry_read(
+        unwinder: Any,
+        stats: CaptureStats,
+        clock: Callable[[], int],
+)-> tuple[Any, int]:
+    """Read again after a failed read, up to READ_ATTEMPTS - 1 more times.
+
+    Returns (raw, observed_at_ns); raw is None when every attempt failed.
+    The timestamp is taken per attempt so it matches the stack actually read.
+    """
+    observed_at_ns = clock()
+    for _ in range(READ_ATTEMPTS - 1):
+        stats.retries += 1
+        observed_at_ns = clock()
+        try:
+            raw = unwinder.get_stack_trace()
+        except (OSError, RuntimeError):
+            continue
+        stats.recovered += 1
+        return raw, observed_at_ns
+    return None, observed_at_ns
 
 def rate_warnings(config: CaptureConfig, stats:CaptureStats) -> tuple[str, ...]:
     """Plain-text warnings about how well the requested rate was met.
@@ -106,16 +133,17 @@ def sample_threads(
             except (OSError, RuntimeError):
                 if not target_exists(config.pid):
                     stats.target_exited = True
-                    return 
-                stats.ticks += 1
+                    return
+                raw, observed_at_ns = _retry_read(unwinder, stats, clock)
+            stats.ticks += 1
+            if raw is None:
                 stats.dropped += 1
             else:
-                stats.ticks += 1
                 samples = parse_thread_stacks(
                     raw,
-                    capture_id = capture_id,
+                    capture_id=capture_id,
                     start_index=index,
-                    observed_at_ns = observed_at_ns
+                    observed_at_ns=observed_at_ns,
                 )
                 index += len(samples)
                 yield from samples
@@ -124,7 +152,7 @@ def sample_threads(
             now = clock()
             if next_tick < now:
                 stats.late_ticks += 1
-                next_tick = now             #late: no catchup burst
+                next_tick = now             # late: no catch-up burst
             stop_event.wait((next_tick - now) / NS_PER_S)
     finally:
         # Runs on normal end, early stop, gen.close() and exceptions.
