@@ -1,8 +1,17 @@
-"""Sampling loop over RemoteUnwinder.
+"""Sampling loop over RemoteUnwinder. Owner: P1.
 
 Thread and async stacks are read independently: an async inspection failure
 must not discard a valid thread sample. Each record is timestamped when its
 backend read completes; the two views are not atomic snapshots.
+
+- Ticks follow a fixed deadline grid (start + n * interval), so work time
+  does not accumulate as drift. A late tick resets the grid to now instead
+  of firing a catch-up burst; missed ticks show up as a lower effective rate.
+- A failed thread read (OSError/RuntimeError) is retried in the same tick,
+  up to READ_ATTEMPTS reads in total: failures are races with a changing
+  stack (Day 8 probe: 13.4% fail on 1 read, 1.7% on 2, 0.1% on 3). A tick
+  whose reads all fail is dropped and the capture continues. If the target
+  no longer exists the capture ends with target_exited set, without retrying.
 """
 from __future__ import annotations
 import threading
@@ -28,6 +37,8 @@ class CaptureStats:
     started_ns: int | None = None
     finished_ns: int | None = None
     target_exited: bool = False
+    retries: int = 0                     # extra reads after a failed read
+    recovered: int = 0                   # ticks saved by a retry
 
     @property
     def effective_rate_hz(self) -> float | None:
@@ -40,6 +51,25 @@ class CaptureStats:
 
 RATE_SHORTFALL = 0.9            #warn below 90% of requested rate
 DROP_WARN = 0.10                #warn at 10% or more dropped ticks
+READ_ATTEMPTS = 3               # reads per tick at most; Day 8 probe: 0.1% dropped
+
+
+def _retry_read(unwinder: Any, stats: CaptureStats) -> Any | None:
+    """Read again after a failed read, up to READ_ATTEMPTS - 1 more times.
+
+    Returns the raw result, or None when every attempt failed. The caller
+    timestamps the records after the read that worked.
+    """
+    for _ in range(READ_ATTEMPTS - 1):
+        stats.retries += 1
+        try:
+            raw = unwinder.get_stack_trace()
+        except (OSError, RuntimeError):
+            continue
+        stats.recovered += 1
+        return raw
+    return None
+
 
 def rate_warnings(config: CaptureConfig, stats:CaptureStats) -> tuple[str, ...]:
     """Plain-text warnings about how well the requested rate was met.
@@ -88,6 +118,8 @@ def sample_threads(unwinder: Any, config: CaptureConfig, capture_id: str,
                 if not target_exists(config.pid):
                     stats.target_exited = True
                     return
+                raw = _retry_read(unwinder, stats)
+            if raw is None:
                 stats.dropped += 1
             else:
                 thread_time = clock()
@@ -111,7 +143,8 @@ def sample_threads(unwinder: Any, config: CaptureConfig, capture_id: str,
             now = clock()
             if next_tick < now:
                 stats.late_ticks += 1
-                next_tick = now             #late: no catchup burst
+                next_tick = now             # late: no catch-up burst
             stop_event.wait((next_tick - now) / NS_PER_S)
     finally:
+        # Runs on normal end, early stop, gen.close() and exceptions.
         stats.finished_ns = clock()

@@ -103,7 +103,8 @@ def format_summary(capture_id: str, count: int, threads: Counter[str],
         f"capture {capture_id}",
         f"  samples: {count} from {len(threads)} thread(s)",
         *format_thread_lines(threads),
-        f"  ticks:   {stats.ticks} (dropped {stats.dropped}, {drop:.1%}; late {stats.late_ticks})",
+        f"  ticks:   {stats.ticks} (dropped {stats.dropped}, {drop:.1%}; late {stats.late_ticks}; "
+        f"retried {stats.retries}, recovered {stats.recovered})",
         f"  rate:    {rate:.1f} Hz" if rate is not None else "  rate:    n/a",
     ]
     return "\n".join(lines)
