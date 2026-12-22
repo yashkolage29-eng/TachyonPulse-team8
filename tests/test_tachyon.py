@@ -38,6 +38,9 @@ class FakeUnwinder:
             raise item
         return item
 
+    def get_all_awaited_by(self):
+        return []
+
 
 class FakeClock:
     """Advances a fixed step on every call, so waits are ~0 seconds."""
