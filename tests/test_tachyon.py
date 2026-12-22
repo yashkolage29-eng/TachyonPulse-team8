@@ -8,8 +8,8 @@ import pytest
 
 import tachyonpulse.sampler.tachyon as tachyon
 from tachyonpulse.contracts import CaptureConfig
-from tachyonpulse.sampler.preflight import AttachError
-from tachyonpulse.sampler.tachyon import NS_PER_S, CaptureStats, sample_threads
+from tachyonpulse.sampler.preflight import AttachError, open_unwinder
+from tachyonpulse.sampler.tachyon import NS_PER_S, CaptureStats, rate_warnings, sample_threads
 
 
 def raw_tick(*thread_ids):
@@ -142,3 +142,107 @@ def test_effective_rate():
     assert stats.effective_rate_hz == 100.0
     stats.finished_ns = 0
     assert stats.effective_rate_hz is None
+
+def test_slow_ticks_are_counted_late():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1)], stop, stop_after=3)
+    _, stats = run(unwinder, stop)  # clock step = interval: every tick overruns
+    assert stats.ticks == 3
+    assert stats.late_ticks == 3
+
+
+def test_on_time_ticks_are_not_late():
+    stop = threading.Event()
+    unwinder = FakeUnwinder([raw_tick(1)], stop, stop_after=3)
+    config = CaptureConfig(pid=os.getpid(), sample_rate_hz=100)
+    # 1 ms per clock call: ~3 ms work in a 10 ms interval
+    _, stats = run(unwinder, stop, config, clock=FakeClock(NS_PER_S // 1000))
+    assert stats.ticks == 3
+    assert stats.late_ticks == 0
+
+def stats_for(ticks, seconds=1, late=0, dropped=0):
+    return CaptureStats(ticks=ticks, dropped=dropped, late_ticks=late,
+                        started_ns=0, finished_ns=seconds * NS_PER_S)
+
+
+RATE_100 = CaptureConfig(pid=os.getpid(), sample_rate_hz=100)
+
+
+def test_no_warnings_when_rate_is_met():
+    assert rate_warnings(RATE_100, stats_for(95)) == ()
+
+
+def test_no_warnings_without_timing():
+    assert rate_warnings(RATE_100, CaptureStats()) == ()
+
+
+def test_rate_below_90_percent_warns():
+    (warning,) = rate_warnings(RATE_100, stats_for(80, late=20))
+    assert "80.0 Hz" in warning
+    assert "100 Hz" in warning
+    assert "20 of 80 ticks late" in warning
+
+def test_low_rate_without_late_ticks_omits_late_count():
+    (warning,) = rate_warnings(RATE_100, stats_for(80))
+    assert "below requested" in warning
+    assert "ticks late" not in warning
+
+def test_high_drop_rate_warns():
+    (warning,) = rate_warnings(RATE_100, stats_for(100, dropped=15))
+    assert "15 of 100 ticks dropped" in warning
+
+# --- real backend, several threads (self-attach, no root) ------------------
+
+def parked_alpha(ready, release):
+    ready.wait()
+    release.wait()
+
+
+def parked_beta(ready, release):
+    ready.wait()
+    release.wait()
+
+
+def parked_gamma(ready, release):
+    ready.wait()
+    release.wait()
+
+
+PARKED = (parked_alpha, parked_beta, parked_gamma)
+
+
+def test_real_capture_keeps_each_thread_separate():
+    """Every worker thread appears under its own id with its own stack."""
+    pytest.importorskip("_remote_debugging")
+    ready = threading.Barrier(len(PARKED) + 1)     # workers + this thread
+    release = threading.Event()
+    workers = [threading.Thread(target=fn, args=(ready, release), daemon=True)
+               for fn in PARKED]
+    for w in workers:
+        w.start()
+    try:
+        ready.wait(timeout=5)
+        # backend thread_id == OS native id (verified on macOS, Day 7)
+        expected = {str(w.native_id): fn.__name__ for w, fn in zip(workers, PARKED)}
+
+        config = CaptureConfig(pid=os.getpid())
+        stats = CaptureStats()
+        stop = threading.Event()
+        samples = []
+        for s in sample_threads(open_unwinder(os.getpid()), config, "cap", stop, stats):
+            samples.append(s)
+            if stats.ticks >= 5:
+                stop.set()
+
+        assert stats.ticks > stats.dropped, "every read failed"
+        seen = {s.thread_id for s in samples}
+        assert set(expected) <= seen, "a worker thread is missing"
+        for s in samples:
+            if s.thread_id in expected:
+                names = {f.function_name for f in s.frames}
+                assert expected[s.thread_id] in names
+                assert names.isdisjoint(set(expected.values()) - {expected[s.thread_id]})
+    finally:
+        release.set()
+        for w in workers:
+            w.join(timeout=5)
