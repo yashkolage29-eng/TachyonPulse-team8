@@ -2,7 +2,7 @@
 // Keys stay snake_case exactly as the API sends them. If contracts.py
 // changes, change this file in the same PR.
 
-export const SCHEME_VERSION = 1
+export const SCHEMA_VERSION = 1
 
 export type Mode = 'wall' | 'cpu'
 export type StackKind = 'thread' | 'task'
@@ -33,13 +33,13 @@ export interface CaptureConfig {
 }
 
 export interface Frame{
-    funciton_name: string
+    function_name: string
     file_path: string | null
     line_number: number | null
 }
 
 export interface Capabilities {
-    thread_stack: boolean
+    thread_stacks: boolean
     async_stacks: boolean
     task_identity: boolean
     cpu_mode: boolean
@@ -51,7 +51,7 @@ export interface ErrorDetail {
     retryable: boolean
 }
 
-export interface BlockFinding {
+export interface BlockerFinding {
     finding_id: string
     thread_id: string
     task_id: string | null
@@ -59,8 +59,23 @@ export interface BlockFinding {
     first_seen_ns: number
     last_seen_ns: number
     observed_span_ns: number
-    conidence: Confidence
+    confidence: Confidence
     evidence: string
+}
+
+export interface CaptureSummary {
+    capture_id: string
+    config: CaptureConfig
+    status: CaptureStatus
+    created_at: string // UTC ISO 8601
+    started_at: string | null
+    finished_at: string | null
+    sample_count: number // stack records, not sampling ticks
+    dropped_sample_count: number | null
+    effective_sample_rate_hz: number | null
+    capabilities: Capabilities | null
+    warnings: string[]
+    error: ErrorDetail | null
 }
 
 export interface ProfileNode {
@@ -78,7 +93,7 @@ export const DEFAULT_CONFIG: CaptureConfig = {
     blocker_threshold_ms: 20,
 }
 
-export type ConfigErrors = partial<Record<keyof CaptureConfig, string>>
+export type ConfigErrors = Partial<Record<keyof CaptureConfig, string>>
 
 // Same limits as CaptureConfig.__post_init__. The server still validates;
 // this only saves a round trip and shows the message next to the field.
