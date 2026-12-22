@@ -24,6 +24,7 @@ declare module 'd3-flame-graph' {
         onClick(fn: (d: FlameNode) => void): FlameGraph
         update(data?: FlameDatum): FlameGraph
         zoomTo(d: FlameNode): void
+        resetZoom(): void
         destroy(): FlameGraph
     }
     export default function flamegraph(): FlameGraph
