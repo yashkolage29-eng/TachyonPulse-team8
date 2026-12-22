@@ -26,7 +26,6 @@ packages = ["src/tachyonpulse"]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 markers = ["integration: attaches the real sampler to a simulator process (needs attach rights)"]
-markers = ["integration: attaches the real sampler to a simulator process (needs attach rights)"]
 
 [project.scripts]
 tachyonpulse = "tachyonpulse.cli:main"
