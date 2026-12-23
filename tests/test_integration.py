@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 import tachyonpulse.sampler.tachyon as tachyon
+from simulator import detection
 from tachyonpulse.contracts import CaptureConfig, StackSample
 from tachyonpulse.sampler.preflight import AttachError, open_unwinder
 from tachyonpulse.sampler.tachyon import CaptureStats, sample_threads
@@ -239,3 +240,45 @@ def test_target_exit_ends_capture_early():
     assert stats.target_exited
     assert elapsed < 5, elapsed
     assert samples, "samples taken before the exit are kept"
+
+
+# Day 8: detection trials against the separate simulator process.
+
+def test_detection_trials_attribute_hidden_blocker(simulator):
+    pid, base_url = simulator
+    config = CaptureConfig(pid=pid, duration_s=CAPTURE_S, include_async=False)
+    outcomes = detection.run_trials(config, 3, attach_and_capture, detection.http_load(base_url),
+                                    control_path=None)
+    ran = [o for o in outcomes if o.error is None]
+    assert ran, [o.error for o in outcomes]
+    # AsyncAnalyzer.finish() keeps only the last candidate per thread, so a
+    # capture that ends between blocks can miss; one hit in three is the floor.
+    assert sum(o.detected for o in ran) >= 1, [o.findings for o in ran]
+    for o in ran:
+        for finding in o.findings:
+            if finding["leaf"] == "hidden_blocker":
+                assert has_chain_names(finding["chain"], BLOCKED_CALL_CHAIN)
+
+
+@pytest.mark.xfail(reason="P2: AsyncAnalyzer flags tasks parked in asyncio.sleep "
+                          "(CPython gives task_state unknown)", strict=False)
+def test_detection_control_has_no_false_flags_with_async(simulator):
+    pid, base_url = simulator
+    config = CaptureConfig(pid=pid, duration_s=CAPTURE_S, include_async=True)
+    outcome = detection.run_trial(1, "control", "/normal", 4, config, attach_and_capture,
+                                  detection.http_load(base_url), detection.DEFAULT_EXPECTED,
+                                  detection.DEFAULT_FORBIDDEN)
+    assert outcome.error is None
+    assert outcome.false_flag is False, outcome.findings
+
+
+def attach_and_capture(config: CaptureConfig) -> tuple[list[StackSample], CaptureStats]:
+    """detection.real_capture, but skip instead of fail when attach is denied."""
+    stats = CaptureStats()
+    samples = list(sample_threads(attach(config.pid), config, "itest", threading.Event(), stats))
+    return samples, stats
+
+
+def has_chain_names(chain_names: list[str], chain: list[str]) -> bool:
+    remaining = iter(chain_names)
+    return all(name in remaining for name in chain)
