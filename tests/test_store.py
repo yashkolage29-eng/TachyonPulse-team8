@@ -2,6 +2,7 @@ import json
 import stat
 
 import pytest
+import gzip
 
 from tachyonpulse.contracts import (
     CaptureConfig, CaptureSummary, ErrorDetail, Frame, StackSample,
@@ -33,7 +34,8 @@ def test_samples_round_trip(tmp_path):
 
 def test_one_json_object_per_line(tmp_path):
     ProfileStore(tmp_path).write_samples(CID, [sample(0), sample(1)])
-    lines = (tmp_path / CID / "samples.ndjson").read_text().splitlines()
+    with gzip.open(tmp_path / CID / "samples.ndjson.gz", "rt", encoding = "utf-8") as f:
+        lines = f.read().splitlines()
     assert len(lines) == 2
     assert all(json.loads(line)["schema_version"] == 1 for line in lines)
 
@@ -46,7 +48,7 @@ def test_streams_a_generator(tmp_path):
 def test_empty_capture_is_valid_empty_file(tmp_path):
     store = ProfileStore(tmp_path)
     assert store.write_samples(CID, []) == 0
-    assert (tmp_path / CID / "samples.ndjson").read_text() == ""
+    assert gzip.decompress((tmp_path / CID / "samples.ndjson.gz") .read_bytes()) == b""
     assert list(store.read_samples(CID)) == []
 
 
@@ -106,7 +108,7 @@ def test_rejects_unsafe_capture_id(tmp_path, bad):
 
 def test_artifacts_are_owner_only(tmp_path):
     ProfileStore(tmp_path).write_samples(CID, [sample(0)])
-    file_mode = stat.S_IMODE((tmp_path / CID / "samples.ndjson").stat().st_mode)
+    file_mode = stat.S_IMODE((tmp_path / CID / "samples.ndjson.gz").stat().st_mode)
     dir_mode = stat.S_IMODE((tmp_path / CID).stat().st_mode)
     assert file_mode == 0o600
     assert dir_mode == 0o700
