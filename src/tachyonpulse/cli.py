@@ -49,10 +49,10 @@ def build_parser() -> argparse.ArgumentParser:
                          help="samples per second, 1 - 1000 (default 100)"
                         )
     capture.add_argument("--mode", choices=["wall", "cpu"], default=None,
-                         help="wall: every thread; cpu: only threads on CPU, no async(default wall)"
+                         help="wall: every thread; cpu: only threads on CPU, no async (default wall)"
                         )
     capture.add_argument("--include-async", action=argparse.BooleanOptionalAction, default=None,
-                         help="also collect asyncio task stacks(default on; off in cpu mode)"
+                         help="also collect asyncio task stacks (default on; off in cpu mode)"
                         )
     capture.add_argument("--out", type=Path, default=DEFAULT_ROOT,
                          help="folder for capture artifacts (default ./artifacts)"
