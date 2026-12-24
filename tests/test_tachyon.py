@@ -279,3 +279,30 @@ def test_real_capture_keeps_each_thread_separate():
         release.set()
         for w in workers:
             w.join(timeout=5)
+
+
+def test_cpu_mode_skips_sleeping_threads():
+    release = threading.Event()
+    sleeper = threading.Thread(target=release.wait)
+    sleeper.start()
+    config = CaptureConfig(pid=os.getpid(), mode="cpu", include_async=False)
+    try:
+        seen = {}
+        for mode in ("wall", "cpu"):
+            unwinder = open_unwinder(os.getpid(), mode=mode)
+            samples = sample_threads(unwinder, config, "cap", threading.Event(), CaptureStats())
+            seen[mode] = {s.thread_id for s, _ in zip(samples, range(20))}
+    finally:
+        release.set()
+        sleeper.join()
+    assert str(sleeper.native_id) in seen["wall"]
+    assert str(sleeper.native_id) not in seen["cpu"]
+    assert str(threading.get_native_id()) in seen["cpu"]
+
+
+def test_rate_warning_text_is_readable():
+    config = CaptureConfig(pid=1, sample_rate_hz=100)
+    stats = CaptureStats(ticks=50, started_ns=0, finished_ns=NS_PER_S)
+    assert rate_warnings(config, stats) == (
+        "effective rate 50.0 Hz is below requested 100 Hz",
+    )

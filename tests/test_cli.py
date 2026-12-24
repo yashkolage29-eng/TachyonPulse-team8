@@ -8,6 +8,7 @@ from collections import Counter
 
 import pytest
 
+from tachyonpulse import cli
 from tachyonpulse.cli import (
     EXIT_CONFIG,
     EXIT_INTERRUPTED,
@@ -308,3 +309,10 @@ def test_summary_shows_retries():
     stats = CaptureStats(ticks=10, dropped=1, retries=4, recovered=3)
     text = format_summary("abc", 9, Counter({"t1": 9}), stats)
     assert "retried 4, recovered 3" in text
+
+@pytest.mark.parametrize("mode", ["wall", "cpu"])
+def test_mode_reaches_the_unwinder(monkeypatch, mode):
+    seen = []
+    monkeypatch.setattr(cli, "open_unwinder", lambda pid, mode: seen.append((pid, mode)))
+    assert main(["capture", "--pid", "1", "--mode", mode], sample=fake_sample) == EXIT_OK
+    assert seen == [(1, mode)]
