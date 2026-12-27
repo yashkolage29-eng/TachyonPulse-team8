@@ -79,7 +79,7 @@ def rate_warnings(config: CaptureConfig, stats:CaptureStats) -> tuple[str, ...]:
     warnings: list[str] = []
     rate = stats.effective_rate_hz
     if rate is not None and rate < RATE_SHORTFALL * config.sample_rate_hz:
-        message = f"effective rate{rate:.1f} Hz is below requested {config.sample_rate_hz} Hz"
+        message = f"effective rate {rate:.1f} Hz is below requested {config.sample_rate_hz} Hz"
         if stats.late_ticks:
             message += f" ({stats.late_ticks} of {stats.ticks} ticks late)"
         warnings.append(message)

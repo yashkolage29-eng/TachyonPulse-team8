@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from tachyonpulse.contracts import Capabilities, ErrorDetail
+
+UNWINDER_MODES = {"wall":0, "cpu":1}
 
 class AttachError(Exception):
     """Carries a sanitized ErrorDetail. Never put raw stderr in it."""
@@ -31,11 +34,17 @@ def target_exists(pid: int) -> bool:
         return True         #exists but owned by another user
     return True
 
-def _default_factory(pid: int) -> Any:
+def _default_factory(pid: int, mode: str = "wall") -> Any:
     import _remote_debugging        #private CPython API, pinned to 3.15.3
-    return _remote_debugging.RemoteUnwinder(pid, all_threads=True) # by default it only reads one thread
+    # all_threads: by default it only reads one thread.
+    # skip_non_matching_threads: in cpu mode, leave out threads that are not on a CPU.
+    return _remote_debugging.RemoteUnwinder(
+        pid, all_threads=True, mode=UNWINDER_MODES[mode], skip_non_matching_threads=True)
 
-def open_unwinder(pid: int, factory: Callable[[int], Any] = _default_factory) -> Any:
+def open_unwinder(pid: int, factory: Callable[[int], Any] | None = None,
+                  mode: str = "wall") -> Any:
+    if factory is None:
+        factory = partial(_default_factory, mode = mode)
     if not target_exists(pid):
         _fail("TARGET_NOT_FOUND", f"No process with PID {pid}")
     try:

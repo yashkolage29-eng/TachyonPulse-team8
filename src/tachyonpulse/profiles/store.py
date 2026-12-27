@@ -1,6 +1,6 @@
 """Capture artifacts on disk. Owner: P1.
 
-Layout (design.md): <root>/<capture_id>/samples.ndjson and summary.json.
+Layout (design.md): <root>/<capture_id>/samples.ndjson.gz and summary.json.
 Each file is written to a temp file in the same folder, then renamed over
 the final name with os.replace(). A rename inside one folder is atomic:
 a reader sees the old file or the new one, never half a file.
@@ -16,21 +16,23 @@ import re
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO
+import gzip
 
 from tachyonpulse.contracts import CaptureSummary, StackSample, to_json_dict
 
 DEFAULT_ROOT = Path("artifacts")
-SAMPLES_FILE = "samples.ndjson"
+SAMPLES_FILE = "samples.ndjson.gz"
 SUMMARY_FILE = "summary.json"
 _CAPTURE_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex, nothing else
+GZIP_LEVEL = 1      #fastest level; day 9: 156mb shrank to 5.9mb
 
 
-def _atomic_write(path: Path, write: Callable[[TextIO], None]) -> None:
+def _atomic_write(path: Path, write: Callable[[BinaryIO], None]) -> None:
     """Call write(f) on a temp file, then rename it to path. All or nothing."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "wb") as f:
             write(f)
             f.flush()
             os.fsync(f.fileno())  # force bytes to disk before rename
@@ -56,26 +58,29 @@ class ProfileStore:
         return d
 
     def write_samples(self, capture_id: str, samples: Iterable[StackSample]) -> int:
-        """Stream samples into samples.ndjson, one JSON object per line. Returns count."""
+        """Stream samples into samples.ndjson.gz, one JSON object per line. Returns count."""
         path = self._ensure_dir(capture_id) / SAMPLES_FILE
         count = 0
 
-        def write(f: TextIO) -> None:
+        def write(f: BinaryIO) -> None:
             nonlocal count
-            for s in samples:
-                f.write(json.dumps(to_json_dict(s), separators=(",", ":")) + "\n")
-                count += 1
+            with gzip.GzipFile(fileobj=f, mode="wb", compresslevel=GZIP_LEVEL) as gz:
+                for s in samples:
+                    line = json.dumps(to_json_dict(s), separators=(",", ":")) + "\n"
+                    gz.write(line.encode("utf-8"))
+                    count += 1
 
         _atomic_write(path, write)
         return count
 
     def write_summary(self, summary: CaptureSummary) -> Path:
         path = self._ensure_dir(summary.capture_id) / SUMMARY_FILE
-        _atomic_write(path, lambda f: json.dump(to_json_dict(summary), f, indent=2))
+        data = json.dumps(to_json_dict(summary), indent=2).encode("utf-8")
+        _atomic_write(path, lambda f: f.write(data))
         return path
 
     def read_samples(self, capture_id: str) -> Iterator[dict]:
-        with open(self.capture_dir(capture_id) / SAMPLES_FILE, encoding="utf-8") as f:
+        with gzip.open(self.capture_dir(capture_id) / SAMPLES_FILE, "rt", encoding="utf-8") as f:
             for line in f:
                 yield json.loads(line)
 

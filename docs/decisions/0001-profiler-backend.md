@@ -293,6 +293,43 @@ Implemented in `src/tachyonpulse/cli.py` (records per thread) and
 - The effective rate held at 99.2-100.0 Hz; the 10% drop warning fired in
   rows 3 and 4 as designed.
 
+### Day 8 read retry (2026-12-22, macOS arm64, uv CPython 3.15.3)
+
+- A failed stack read is retried in the same tick, up to 3 reads in total.
+  Probe: 13.4% of ticks failed with 1 read, 1.7% with 2, 0.1% with 3.
+- Re-checked on 2026-12-24 with async sampling on, 8 churning threads at
+  depth 40, three 3 s captures at 100 Hz: 1, 1 and 0 of 300 ticks dropped
+  (15-16% on Day 7, before the retry).
+
+### Day 9 overhead and capture size (2026-12-24, same machine)
+
+Measured with `simulator/harness.py`: concurrency 10, 5 pairs of 30 s,
+100 Hz, wall mode, async on. Warmup was 2 s before gzip, 5 s with gzip.
+
+| Run | Median degradation | Min | Max |
+|---|---|---|---|
+| `/cpu`, before gzip | +0.73% | -1.19% | +38.47% |
+| `/normal`, before gzip | -2.43% | -3.94% | -0.99% |
+| `/cpu`, with gzip | +0.33% | +0.04% | +0.70% |
+
+- The last run meets the < 2% target. One machine, one workload, one rate:
+  not a production-wide claim.
+- The first run is unreliable: its first three trials, one baseline
+  included, ran near 217 rps and the rest at 354-379 rps. The difference
+  between the `/cpu` runs is therefore not evidence that gzip lowered
+  overhead.
+- `/normal` mostly sleeps, so its throughput cannot show the cost. Its
+  negative result is not a speedup.
+- Samples are now gzip level 1 (`samples.ndjson.gz`). `/cpu` captures fell
+  from about 38 MB to 1.6 MB. A 156 MB `/normal` file compressed to 5.9 MB
+  in about 0.2 s. `ProfileStore` does not read older uncompressed captures.
+
+### Day 10 cpu mode (2026-12-24, same machine)
+
+- `--mode cpu` was accepted but never reached `RemoteUnwinder`, so earlier
+  cpu captures held wall samples. The mode is now passed on.
+- Idle simulator, 3 s at 100 Hz: 300 samples in wall mode, 1 in cpu mode.
+
 ## Decision
 
 1. Pin uv-managed python-build-standalone CPython 3.15.3 for all
@@ -311,26 +348,19 @@ Implemented in `src/tachyonpulse/cli.py` (records per thread) and
 
 ## Open questions
 
-- cpu mode: pass `mode=` to `RemoteUnwinder` and verify it; currently
-  only the cpu+async combination is rejected.
 - Task stacks in the sampler (`get_async_stack_trace` /
   `get_all_awaited_by`) once P2's normalization exists.
 - Linux verification on the pinned build, including permissions
   (macOS verified Day 2).
 - Task id stability (memory-address ids) — P2.
 - Dropped ticks follow stack churn, not thread count (Day 7, GIL build).
-  Candidates for Day 8/9: retry a failed read once within the same tick,
-  or Tachyon's `--blocking` (fewer errors but pauses the target). Measure
-  against overhead in the Day 9 audit. Errors map to
-  `dropped_sample_count`. Free-threaded build untested.
+  The Day 8 retry brought them to 0-0.3%, so Tachyon's `--blocking`
+  (pauses the target) was not needed. Free-threaded build untested.
 - Warning thresholds (rate below 90%, drops at 10% or more) are first
-  guesses; revisit them with the Day 9 overhead audit numbers.
+  guesses. The Day 9 runs stayed well inside both, so they are unchanged.
 - Why the running task is absent from the async view; whether the
   analyzer combines thread view (culprit) and task view (victims) as
   evidence. Profiles must still never mix both views.
-- Sample size (Day 5: ~2-5 KB per record, ~12-31 MB per 60 s single-thread
-  capture): consider for Day 8 whether to intern repeated file paths,
-  compress, or write frames once and reference them. Measure first.
 - Task label normalization in `aggregate.py` (group by coroutine, keep
   real `task_id` in `StackSample`).
 

@@ -86,7 +86,7 @@ tachyonpulse/
   .github/workflows/ci.yml       # P3 with P4 frontend checks
 ```
 
-Runtime output lives outside source in `artifacts/<capture_id>/`; gitignore artifacts, secrets, virtual environments and node_modules. Use `samples.ndjson`, `summary.json`, `profile.json`, `folded.txt`, `findings.json`; publish final files via atomic rename. Do not expose filesystem paths to HTTP clients.
+Runtime output lives outside source in `artifacts/<capture_id>/`; gitignore artifacts, secrets, virtual environments and node_modules. Use `samples.ndjson.gz`, `summary.json`, `profile.json`, `folded.txt`, `findings.json`; publish final files via atomic rename. Do not expose filesystem paths to HTTP clients.
 
 ## 4. Canonical contracts (Python and JSON)
 

@@ -43,16 +43,16 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--pid", type=int, required=True,
                          help="PID of the running Python process to sample")
     capture.add_argument("--duration-s", type=int, default=None,
-                         help="how long to sample, in seconds (default 10)"
+                         help="how long to sample, in seconds, 1 - 60 (default 10)"
                         )
     capture.add_argument("--sample-rate-hz", type=int, default=None,
-                         help="samples per second (default 100)"
+                         help="samples per second, 1 - 1000 (default 100)"
                         )
     capture.add_argument("--mode", choices=["wall", "cpu"], default=None,
-                         help="wall clock or CPU time sampling (default wall)"
+                         help="wall: every thread; cpu: only threads on CPU, no async (default wall)"
                         )
     capture.add_argument("--include-async", action=argparse.BooleanOptionalAction, default=None,
-                         help="also collect asyncio task stacks"
+                         help="also collect asyncio task stacks (default on; off in cpu mode)"
                         )
     capture.add_argument("--out", type=Path, default=DEFAULT_ROOT,
                          help="folder for capture artifacts (default ./artifacts)"
@@ -112,7 +112,7 @@ def format_summary(capture_id: str, count: int, threads: Counter[str],
 
 def main(
         argv: list[str] | None = None,
-        attach: Callable[[int], Any] = open_unwinder,
+        attach: Callable[[int], Any] | None = None,
         sample: Callable[..., Iterator[StackSample]] = sample_threads,
 ) -> int:
     try:
@@ -147,7 +147,10 @@ def main(
         error: ErrorDetail | None = None
         interrupted = False
         try:
-            unwinder = attach(config.pid)
+            if attach is None:
+                unwinder = open_unwinder(config.pid, mode=config.mode)
+            else:
+                unwinder = attach(config.pid)
             started_at = utc_now()
             samples = sample(unwinder, config, capture_id, threading.Event(), stats)
             try:
