@@ -3,7 +3,14 @@
 // Demo PIDs: 1 -> ATTACH_DENIED, 99999 -> TARGET_NOT_FOUND, anything else works.
 
 import { ApiError, type Api } from './api'
-import type { BlockerFinding, CaptureConfig, CaptureSummary, ProfileNode, StackKind } from './contracts'
+import type {
+  BlockerFinding,
+  CaptureConfig,
+  CaptureSummary,
+  ProfileNode,
+  StackDelta,
+  StackKind,
+} from './contracts'
 
 const THREAD_FOLDED: [string, number][] = [
   ['BaseEventLoop.run_forever (asyncio/base_events.py:683);blocked (simulator/app.py:63);blocked_request (simulator/workloads.py:63);load_report (simulator/workloads.py:68);hidden_blocker (simulator/workloads.py:72);time.sleep', 522],
@@ -19,6 +26,37 @@ const TASK_FOLDED: [string, number][] = [
   ['cpu (simulator/app.py:54);cpu_request (simulator/workloads.py:49);sum_of_squares (simulator/workloads.py:56)', 200],
   ['threaded (simulator/app.py:19);threaded_request (simulator/workloads.py:76);run_in_executor (asyncio/base_events.py:869)', 248],
 ]
+
+// Mock comparisons always diff the folded sets above (baseline) against
+// these (candidate): hidden_blocker gains share, sum_of_squares loses it,
+// so both colours show. Real captures differ; mock ones are all the same.
+const regress = (lines: [string, number][]): [string, number][] =>
+  lines.map(([stack, n]) => [
+    stack,
+    stack.endsWith('time.sleep') ? Math.round(n * 1.7) : stack.includes('sum_of_squares') ? Math.round(n * 0.6) : n,
+  ])
+
+function diffFolded(base: [string, number][], cand: [string, number][]): StackDelta[] {
+  const total = (lines: [string, number][]) => lines.reduce((sum, [, n]) => sum + n, 0)
+  const bt = total(base)
+  const ct = total(cand)
+  const b = new Map(base)
+  const c = new Map(cand)
+  return [...new Set([...b.keys(), ...c.keys()])].map((stack) => {
+    const baseline_count = b.get(stack) ?? 0
+    const candidate_count = c.get(stack) ?? 0
+    const baseline_share = bt ? baseline_count / bt : 0
+    const candidate_share = ct ? candidate_count / ct : 0
+    return {
+      stack: stack.split(';'),
+      baseline_count,
+      candidate_count,
+      baseline_share,
+      candidate_share,
+      delta_share: candidate_share - baseline_share,
+    }
+  })
+}
 
 function fromFolded(lines: [string, number][]): ProfileNode {
   const root: ProfileNode = { name: 'all', value: 0, children: [] }
@@ -161,6 +199,25 @@ export const mockApi: Api = {
     await delay(150)
     find(id)
     return FINDINGS
+  },
+  async compare(req) {
+    await delay(300)
+    for (const id of [req.baseline_capture_id, req.candidate_capture_id]) {
+      const s = current(find(id))
+      if (s.status !== 'completed' && s.status !== 'cancelled')
+        throw new ApiError('PROFILE_NOT_READY', 'Both captures must be finished', true, 409)
+    }
+    if (req.baseline_capture_id === req.candidate_capture_id)
+      throw new ApiError('INVALID_COMPARISON', 'Pick two different captures', false, 400)
+    const base = req.view === 'thread' ? THREAD_FOLDED : TASK_FOLDED
+    const cand = regress(base)
+    const sum = (lines: [string, number][]) => lines.reduce((t, [, n]) => t + n, 0)
+    return {
+      ...req,
+      baseline_total_samples: sum(base),
+      candidate_total_samples: sum(cand),
+      stacks: diffFolded(base, cand),
+    }
   },
   foldedUrl: () => '#',
 }
