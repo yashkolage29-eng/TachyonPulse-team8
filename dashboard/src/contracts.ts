@@ -84,6 +84,28 @@ export interface ProfileNode {
     children: ProfileNode[]
 }
 
+export type ProfileView = 'thread' | 'task'
+
+export interface StackDelta{
+    frames: Frame[] // root -> leaf, line_number always null
+    baseline_count: number
+    candidate_count: number
+    baseline_share: number  // 0-1
+    candidate_share: number
+    delta_share: number //candidate - baseline > 0 means grew
+}
+
+export interface Comparison {
+    baseline_capture_id: string
+    candidate_capture_id: string
+    view: ProfileView
+    mode: Mode
+    baseline_samples: number
+    candidate_samples: number
+    stacks: StackDelta[] //biggest |delta_share| first
+    schema_version: number
+}
+
 export const DEFAULT_CONFIG: CaptureConfig = {
     pid : 0,
     sample_rate_hz: 100,
