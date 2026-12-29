@@ -18,8 +18,12 @@ import type {
 export interface StreamHandlers {
   onOpen: () => void
   onEvent: (event: StreamEvent) => void
-  onClose: () => void
+  onClose: (code?: number) => void // WebSocket close code, when there is one
 }
+
+// The server closes with this for a bad capture ID or view
+// (docs/websocket-stream-contract.md): retrying cannot help.
+export const CLOSE_POLICY_VIOLATION = 1008
 
 export class ApiError extends Error {
   readonly code: string
@@ -120,7 +124,7 @@ export const httpApi: Api = {
       else console.warn('TachyonPulse: ignored a malformed stream message')
     }
     // onerror is always followed by onclose, so onClose fires once.
-    ws.onclose = handlers.onClose
+    ws.onclose = (e) => handlers.onClose(e.code)
     return () => {
       ws.onopen = ws.onmessage = ws.onclose = null
       ws.close()

@@ -1,10 +1,11 @@
 // Live stream state for the Live page. While a capture is active, keeps its
 // stream open, holds the newest profile snapshot, and reconnects with
-// backoff if the connection drops before the capture ends. The server sends
-// the current snapshot on every connect (docs/design.md §10), so a
-// reconnect needs no catch-up request.
+// backoff if the connection drops before the capture ends. Every snapshot
+// is a full profile, not a delta (docs/websocket-stream-contract.md), so a
+// reconnect needs no catch-up request: the next snapshot replaces the old.
 
 import { useEffect, useState } from 'react'
+import { CLOSE_POLICY_VIOLATION } from './api'
 import { api } from './captureState'
 import { TERMINAL_STATUSES, type CaptureSummary, type ProfileNode, type StackKind } from './contracts'
 
@@ -58,9 +59,14 @@ export function useLiveFeed(summary: CaptureSummary | null, view: StackKind): Li
             setFeed((f) => ({ ...f, state: 'closed' }))
           }
         },
-        onClose: () => {
+        onClose: (code) => {
           close = null
           if (stopped) return
+          if (code === CLOSE_POLICY_VIOLATION) {
+            stopped = true
+            setFeed((f) => ({ ...f, state: 'closed' }))
+            return
+          }
           const wait = RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]
           attempt += 1
           setFeed((f) => ({ ...f, state: 'reconnecting' }))
