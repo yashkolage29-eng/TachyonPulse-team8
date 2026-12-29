@@ -1,15 +1,18 @@
 // In-browser stand-in for P1's API, used with `npm run dev:mock` until the
 // real /api/v1 exists. Same Api interface, so nothing else changes.
-// Demo PIDs: 1 -> ATTACH_DENIED, 99999 -> TARGET_NOT_FOUND, anything else works.
+// Demo PIDs: 1 -> ATTACH_DENIED, 99999 -> TARGET_NOT_FOUND,
+// 2 -> the live stream drops after every 3rd snapshot (shows reconnecting),
+// anything else works.
 
 import { ApiError, type Api } from './api'
-import type {
-  BlockerFinding,
-  CaptureConfig,
-  CaptureSummary,
-  ProfileNode,
-  StackDelta,
-  StackKind,
+import {
+  TERMINAL_STATUSES,
+  type BlockerFinding,
+  type CaptureConfig,
+  type CaptureSummary,
+  type ProfileNode,
+  type StackDelta,
+  type StackKind,
 } from './contracts'
 
 const THREAD_FOLDED: [string, number][] = [
@@ -74,6 +77,22 @@ function fromFolded(lines: [string, number][]): ProfileNode {
     }
   }
   return root
+}
+
+const STREAM_MS = 2000
+const FLAKY_STREAM_PID = 2
+
+// A live snapshot: the final profile scaled to the samples taken so far,
+// with each stack wobbling a little per snapshot so the flamegraph visibly
+// moves. Not real data; only the shape and the update cadence matter.
+function liveProfile(view: StackKind, samples: number, sequence: number): ProfileNode {
+  const lines = view === 'thread' ? THREAD_FOLDED : TASK_FOLDED
+  const total = lines.reduce((sum, [, n]) => sum + n, 0)
+  const scaled = lines.map(([stack, n], i): [string, number] => [
+    stack,
+    Math.round(((samples * n) / total) * (1 + 0.3 * Math.sin(sequence * 1.3 + i))),
+  ])
+  return fromFolded(scaled.filter(([, n]) => n > 0))
 }
 
 const frame = (function_name: string, file_path: string | null, line_number: number | null) => ({
@@ -220,4 +239,39 @@ export const mockApi: Api = {
     }
   },
   foldedUrl: () => '#',
+  // Sends the current snapshot on connect, then one every 2 s, then the
+  // summary event once the capture ends: the same order as the real stream.
+  openStream(id, view, h) {
+    let sequence = 0
+    let interval = 0
+    let done = false
+    const stop = () => {
+      done = true
+      clearTimeout(opening)
+      clearInterval(interval)
+    }
+    const end = () => {
+      stop()
+      h.onClose()
+    }
+    const send = () => {
+      const c = captures.get(id)
+      if (!c) return end()
+      const s = current(c)
+      if (TERMINAL_STATUSES.has(s.status)) {
+        h.onEvent({ type: 'summary', sequence: ++sequence, capture_id: id, summary: s })
+        return end()
+      }
+      if (s.sample_count === 0) return
+      h.onEvent({ type: 'profile', sequence: ++sequence, capture_id: id, view, profile: liveProfile(view, s.sample_count, sequence) })
+      if (s.config.pid === FLAKY_STREAM_PID && sequence % 3 === 0) end()
+    }
+    const opening = setTimeout(() => {
+      if (!captures.has(id)) return end()
+      h.onOpen()
+      send()
+      if (!done) interval = window.setInterval(send, STREAM_MS)
+    }, 150)
+    return stop
+  },
 }

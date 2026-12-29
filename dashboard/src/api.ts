@@ -10,7 +10,16 @@ import type {
   ErrorDetail,
   ProfileNode,
   StackKind,
+  StreamEvent,
 } from './contracts'
+
+// Callbacks for one stream connection. onClose fires once, when the
+// connection ends for any reason other than the caller closing it.
+export interface StreamHandlers {
+  onOpen: () => void
+  onEvent: (event: StreamEvent) => void
+  onClose: () => void
+}
 
 export class ApiError extends Error {
   readonly code: string
@@ -43,6 +52,8 @@ export interface Api {
   getFindings(id: string, signal?: AbortSignal): Promise<BlockerFinding[]>
   compare(req: ComparisonRequest, signal?: AbortSignal): Promise<ComparisonResult>
   foldedUrl(id: string, view: StackKind): string
+  // Opens WS /captures/{id}/stream. Returns a function that closes it.
+  openStream(id: string, view: StackKind, handlers: StreamHandlers): () => void
 }
 
 const BASE = '/api/v1'
@@ -98,4 +109,10 @@ export const httpApi: Api = {
   compare: (req, signal) =>
     request<ComparisonResult>('/comparisons', { method: 'POST', body: JSON.stringify(req), signal }),
   foldedUrl: (captureId, view) => `${BASE}/captures/${id(captureId)}/folded?view=${view}`,
+  // The real WebSocket client lands on Day 13. Until then the stream ends at
+  // once, so the Live page reports "Reconnecting" against the real API.
+  openStream: (_captureId, _view, handlers) => {
+    const t = setTimeout(handlers.onClose, 0)
+    return () => clearTimeout(t)
+  },
 }

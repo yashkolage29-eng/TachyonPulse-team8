@@ -1,23 +1,12 @@
 // Live page: the profile of the running capture, refreshed by the stream
-// (WS /api/v1/captures/{id}/stream, every 2 s). Day 11 is the layout only:
-// App passes IDLE_FEED until the mock feed (Day 12) and the WebSocket client
-// (Day 13) fill LiveFeed in.
+// (WS /api/v1/captures/{id}/stream, every 2 s). useLiveFeed owns the
+// connection; this file only draws what it holds.
 
 import { useMemo, useState } from 'react'
 import { TERMINAL_STATUSES, type CaptureSummary, type ProfileNode } from '../contracts'
 import { elapsedSeconds, fmtInt } from '../format'
+import type { ConnectionState, LiveFeed } from '../liveFeed'
 import { Flamegraph } from './Flamegraph'
-
-export type ConnectionState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'closed'
-
-export interface LiveFeed {
-  state: ConnectionState
-  sequence: number | null // of the last profile event
-  receivedAtMs: number | null
-  profile: ProfileNode | null
-}
-
-export const IDLE_FEED: LiveFeed = { state: 'idle', sequence: null, receivedAtMs: null, profile: null }
 
 const CONNECTION_TEXT: Record<ConnectionState, string> = {
   idle: 'Stream not connected',

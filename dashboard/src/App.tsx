@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, useCapture } from './captureState'
+import { useLiveFeed } from './liveFeed'
 import { DEFAULT_CONFIG, TERMINAL_STATUSES, type BlockerFinding, type CaptureConfig } from './contracts'
 import { frameLabel, leafFrame } from './format'
 import { Sidebar, type Section } from './components/Sidebar'
@@ -8,7 +9,7 @@ import { CapabilitiesTile, StatTiles } from './components/StatTiles'
 import { FindingsPanel } from './components/FindingsPanel'
 import { Flamegraph } from './components/Flamegraph'
 import { RecentCaptures } from './components/RecentCaptures'
-import { IDLE_FEED, LiveView } from './components/LiveView'
+import { LiveView } from './components/LiveView'
 import { CompareView } from './components/CompareView'
 
 type Tab = 'flamegraph' | 'captures'
@@ -35,6 +36,7 @@ export default function App() {
   const cap = useCapture()
   const { summary, profile, findings, error, view } = cap
   const now = useNow()
+  const liveFeed = useLiveFeed(summary, view)
   const [config, setConfig] = useState<CaptureConfig>(DEFAULT_CONFIG)
   const [tab, setTab] = useState<Tab>('flamegraph')
   const [section, setSection] = useState<Section>('overview')
@@ -111,7 +113,7 @@ export default function App() {
             <LiveView
               key={summary?.capture_id ?? 'none'}
               summary={summary}
-              feed={IDLE_FEED}
+              feed={liveFeed}
               nowMs={now}
               onStop={cap.stop}
               onShowResults={() => navigate('overview')}
