@@ -5,6 +5,8 @@ import type {
   BlockerFinding,
   CaptureConfig,
   CaptureSummary,
+  ComparisonRequest,
+  ComparisonResult,
   ErrorDetail,
   ProfileNode,
   StackKind,
@@ -39,6 +41,7 @@ export interface Api {
   stopCapture(id: string): Promise<CaptureSummary>
   getProfile(id: string, view: StackKind, signal?: AbortSignal): Promise<ProfileNode>
   getFindings(id: string, signal?: AbortSignal): Promise<BlockerFinding[]>
+  compare(req: ComparisonRequest, signal?: AbortSignal): Promise<ComparisonResult>
   foldedUrl(id: string, view: StackKind): string
 }
 
@@ -92,5 +95,7 @@ export const httpApi: Api = {
   getFindings: async (captureId, signal) =>
     (await request<{ findings: BlockerFinding[] }>(`/captures/${id(captureId)}/findings`, { signal }))
       .findings,
+  compare: (req, signal) =>
+    request<ComparisonResult>('/comparisons', { method: 'POST', body: JSON.stringify(req), signal }),
   foldedUrl: (captureId, view) => `${BASE}/captures/${id(captureId)}/folded?view=${view}`,
 }

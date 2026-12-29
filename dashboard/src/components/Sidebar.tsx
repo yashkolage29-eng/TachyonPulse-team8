@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 
-export type Section = 'overview' | 'flamegraph' | 'findings' | 'captures'
+// The first four scroll within the capture page; live and compare are pages.
+export type Section = 'overview' | 'flamegraph' | 'findings' | 'captures' | 'live' | 'compare'
 
 interface Props {
   active: Section
@@ -24,6 +25,8 @@ const ITEMS: { id: Section; label: string; icon: ReactNode }[] = [
   { id: 'flamegraph', label: 'Flamegraph', icon: <path d="M2 15h14M3 11h12M5 7h8M7 3h4" /> },
   { id: 'findings', label: 'Findings', icon: <path d="M9 2l7 13H2zM9 7v4M9 13v.5" /> },
   { id: 'captures', label: 'Captures', icon: <path d="M9 2a7 7 0 1 0 0 14A7 7 0 0 0 9 2zM9 5v4l3 2" /> },
+  { id: 'live', label: 'Live', icon: <path d="M1 9h4l2-5 4 10 2-5h4" /> },
+  { id: 'compare', label: 'Compare', icon: <path d="M6 3v12M12 3v12M3 6l3-3 3 3M9 12l3 3 3-3" /> },
 ]
 
 export function Sidebar({ active, onNavigate, pid }: Props) {
