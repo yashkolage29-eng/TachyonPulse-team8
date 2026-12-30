@@ -25,7 +25,14 @@ unexpected stream errors close with 1011. The server does not expose exception
 details. Clients can reconnect and fetch the current profile through HTTP.
 
 `tachyonpulse.api.app.create_app(provider)` accepts a provider that yields typed
-`ProfileUpdate` and `CaptureFinished` events. The Day 11 endpoint and wire
-contract are in place; the capture lifecycle must supply that provider. Bounded
-subscriber queues, reconnect behavior, and two-second snapshot production are
-Day 12 integration work.
+`ProfileUpdate` and `CaptureFinished` events. `ProfileStreamHub` implements that
+provider (`create_app(stream_hub=hub)`): it keeps one latest snapshot per view,
+uses bounded latest-only subscriber queues, and replays the latest snapshot to
+new connections. `hub.finish(summary)` stops pollers and sends the latest
+snapshot followed by the terminal summary.
+
+`hub.start_polling(capture_id, view, reader)` calls the sync or async snapshot
+reader immediately and then every two seconds. The interval can be overridden
+for tests. The capture lifecycle still needs to provide the reader and call
+`finish` when its capture terminates; reconnect is supported at the stream
+layer, while reconnecting browser clients should open a new WebSocket.

@@ -9,6 +9,7 @@ from typing import Protocol
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 from tachyonpulse.api.stream import CaptureFinished, ProfileUpdate, ProfileView, StreamEvent
+from tachyonpulse.api.stream_hub import ProfileStreamHub
 
 _CAPTURE_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -19,9 +20,19 @@ class ProfileStreamProvider(Protocol):
     def __call__(self, capture_id: str, view: ProfileView) -> AsyncIterator[StreamEvent]: ...
 
 
-def create_app(stream_provider: ProfileStreamProvider | None = None) -> FastAPI:
+def create_app(
+    stream_provider: ProfileStreamProvider | None = None,
+    *,
+    stream_hub: ProfileStreamHub | None = None,
+) -> FastAPI:
+    """Build the API with either a stream provider or the built-in hub."""
+    if stream_provider is not None and stream_hub is not None:
+        raise ValueError("pass stream_provider or stream_hub, not both")
     app = FastAPI(title="TachyonPulse API", version="1")
-    app.state.profile_stream_provider = stream_provider
+    app.state.profile_stream_hub = stream_hub
+    app.state.profile_stream_provider = (
+        stream_provider if stream_hub is None else stream_hub.subscribe
+    )
 
     @app.websocket("/api/v1/captures/{capture_id}/stream")
     async def profile_stream(websocket: WebSocket, capture_id: str) -> None:
