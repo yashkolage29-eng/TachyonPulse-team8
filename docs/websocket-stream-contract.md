@@ -31,6 +31,10 @@ uses bounded latest-only subscriber queues, and replays the latest snapshot to
 new connections. `hub.finish(summary)` stops pollers and sends the latest
 snapshot followed by the terminal summary.
 
+Snapshot reader failures emit a sanitized, retryable `error` event and polling
+continues. A successful later snapshot clears the error; reconnecting clients
+then receive the latest profile. Internal exception text is never sent.
+
 `hub.start_polling(capture_id, view, reader)` calls the sync or async snapshot
 reader immediately and then every two seconds. The interval can be overridden
 for tests. The capture lifecycle still needs to provide the reader and call

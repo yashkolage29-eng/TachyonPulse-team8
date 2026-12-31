@@ -8,7 +8,9 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Awaitable
 
-from tachyonpulse.api.stream import CaptureFinished, ProfileUpdate, ProfileView, StreamEvent
+from tachyonpulse.api.stream import (
+    CaptureFinished, ProfileUpdate, ProfileView, StreamError, StreamEvent,
+)
 from tachyonpulse.contracts import CaptureSummary, ProfileNode
 
 SnapshotReader = Callable[[str, ProfileView], ProfileNode | Awaitable[ProfileNode]]
@@ -21,6 +23,7 @@ class _Capture:
         default_factory=lambda: {"thread": set(), "task": set()}
     )
     finished: CaptureSummary | None = None
+    error: StreamError | None = None
     pollers: set[asyncio.Task[None]] = field(default_factory=set)
 
 
@@ -40,6 +43,7 @@ class ProfileStreamHub:
             if state.finished is not None:
                 raise RuntimeError("cannot publish after capture completion")
             state.latest[view] = profile
+            state.error = None
             event = ProfileUpdate(1, capture_id, view, profile)
             for queue in state.subscribers[view]:
                 self._replace_pending(queue, event)
@@ -55,9 +59,9 @@ class ProfileStreamHub:
             state.pollers.clear()
             for view, subscribers in state.subscribers.items():
                 for queue in subscribers:
-                    had_pending_profile = not queue.empty()
+                    had_pending_profile = False
                     while not queue.empty():
-                        queue.get_nowait()
+                        had_pending_profile |= isinstance(queue.get_nowait(), ProfileUpdate)
                     latest = state.latest.get(view)
                     if had_pending_profile and latest is not None:
                         queue.put_nowait(ProfileUpdate(1, summary.capture_id, view, latest))
@@ -78,6 +82,8 @@ class ProfileStreamHub:
             if state.finished is not None:
                 queue.put_nowait(CaptureFinished(2 if latest is not None else 1,
                                                  capture_id, state.finished))
+            elif state.error is not None:
+                queue.put_nowait(StreamError(2 if latest is not None else 1, capture_id))
             else:
                 state.subscribers[view].add(queue)
         sequence = 0
@@ -87,8 +93,11 @@ class ProfileStreamHub:
                 sequence += 1
                 if isinstance(event, ProfileUpdate):
                     yield ProfileUpdate(sequence, capture_id, view, event.profile)
-                else:
+                elif isinstance(event, CaptureFinished):
                     yield CaptureFinished(sequence, capture_id, event.summary)
+                    return
+                else:
+                    yield StreamError(sequence, capture_id, event.code, event.message, event.retryable)
                     return
         finally:
             async with self._lock:
@@ -107,9 +116,14 @@ class ProfileStreamHub:
 
             async def poll() -> None:
                 while True:
-                    result = reader(capture_id, view)
-                    profile = await result if inspect.isawaitable(result) else result
-                    await self.publish(capture_id, view, profile)
+                    try:
+                        result = reader(capture_id, view)
+                        profile = await result if inspect.isawaitable(result) else result
+                        await self.publish(capture_id, view, profile)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        await self.fail(capture_id)
                     await asyncio.sleep(self.interval_s)
 
             task = asyncio.create_task(poll(), name=f"profile-stream:{capture_id}:{view}")
@@ -117,6 +131,17 @@ class ProfileStreamHub:
             state.pollers.add(task)
             task.add_done_callback(state.pollers.discard)
             return task
+
+    async def fail(self, capture_id: str) -> None:
+        """Publish a sanitized, retryable source error without exposing internals."""
+        async with self._lock:
+            state = self._captures.setdefault(capture_id, _Capture())
+            if state.finished is not None:
+                return
+            state.error = StreamError(1, capture_id)
+            for subscribers in state.subscribers.values():
+                for queue in subscribers:
+                    self._replace_pending(queue, state.error)
 
     @staticmethod
     def _replace_pending(queue: asyncio.Queue[StreamEvent], event: StreamEvent) -> None:

@@ -49,4 +49,23 @@ class CaptureFinished:
         return asdict(self)
 
 
-StreamEvent: TypeAlias = ProfileUpdate | CaptureFinished
+@dataclass(frozen=True, slots=True)
+class StreamError:
+    """Sanitized source failure; retryable clients may reconnect for recovery."""
+
+    sequence: int
+    capture_id: str
+    code: str = "STREAM_SOURCE_FAILED"
+    message: str = "profile snapshot is temporarily unavailable"
+    retryable: bool = True
+    type: Literal["error"] = "error"
+
+    def __post_init__(self) -> None:
+        if self.sequence < 1:
+            raise ValueError("stream sequence must be positive")
+
+    def to_payload(self) -> dict:
+        return asdict(self)
+
+
+StreamEvent: TypeAlias = ProfileUpdate | CaptureFinished | StreamError

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from tachyonpulse.api.app import create_app
-from tachyonpulse.api.stream import CaptureFinished, ProfileUpdate
+from tachyonpulse.api.stream import CaptureFinished, ProfileUpdate, StreamError
 from tachyonpulse.api.stream_hub import ProfileStreamHub
 from tachyonpulse.contracts import CaptureConfig, CaptureSummary, ProfileNode
 
@@ -96,6 +96,29 @@ def test_hub_reconnect_gets_latest_and_finish_summary():
         final = await anext(stream)
         assert isinstance(final, CaptureFinished) and final.sequence == 2
         await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_hub_sends_sanitized_error_and_reconnect_recovers():
+    async def scenario():
+        hub = ProfileStreamHub()
+        await hub.publish(CAPTURE_ID, "task", ProfileNode("root", 1))
+        stream = hub.subscribe(CAPTURE_ID, "task")
+        await anext(stream)
+        waiting = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        await hub.fail(CAPTURE_ID)
+        error = await waiting
+        assert isinstance(error, StreamError)
+        assert error.message == "profile snapshot is temporarily unavailable"
+        await stream.aclose()
+
+        await hub.publish(CAPTURE_ID, "task", ProfileNode("recovered", 2))
+        reconnected = hub.subscribe(CAPTURE_ID, "task")
+        update = await anext(reconnected)
+        assert isinstance(update, ProfileUpdate) and update.profile.name == "recovered"
+        await reconnected.aclose()
 
     asyncio.run(scenario())
 

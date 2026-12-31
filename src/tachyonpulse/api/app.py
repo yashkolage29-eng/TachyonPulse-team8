@@ -8,7 +8,9 @@ from typing import Protocol
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-from tachyonpulse.api.stream import CaptureFinished, ProfileUpdate, ProfileView, StreamEvent
+from tachyonpulse.api.stream import (
+    CaptureFinished, ProfileUpdate, ProfileView, StreamError, StreamEvent,
+)
 from tachyonpulse.api.stream_hub import ProfileStreamHub
 
 _CAPTURE_ID = re.compile(r"[0-9a-f]{32}")
@@ -68,7 +70,7 @@ def create_app(
                     return
                 await websocket.send_json(event.to_payload())
                 last_sequence = event.sequence
-                if isinstance(event, CaptureFinished):
+                if isinstance(event, (CaptureFinished, StreamError)):
                     return
         except WebSocketDisconnect:
             return
