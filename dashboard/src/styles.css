@@ -773,6 +773,8 @@ button:disabled {
 
 .table .num {
     text-align: right;
+    /* real frame labels carry long paths; the number keeps its unit */
+    white-space: nowrap;
 }
 
 /* Live and compare pages */
@@ -867,6 +869,14 @@ button:disabled {
     gap: 8px 16px;
     margin: 0 0 12px;
     font-size: 13px;
+}
+
+.compare-add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px 12px;
+    margin: 0 0 16px;
 }
 
 .swatch {

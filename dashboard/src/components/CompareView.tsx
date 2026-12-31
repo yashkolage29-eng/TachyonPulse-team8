@@ -3,6 +3,10 @@
 // is differential: width is one capture's samples, colour is the change in
 // share from A to B (red grew, blue shrank, grey under NOISE_PP). Functions
 // whose self share grew past NOISE_PP are regressions, drawn full red.
+//
+// API v1 has no "list captures" route, so captures saved by the CLI
+// (artifacts/<id>/) are added here by ID. Those have no summary in the
+// dashboard: the server still refuses unlike modes with a 422.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FlameNode } from 'd3-flame-graph'
@@ -25,6 +29,7 @@ import { Flamegraph } from './Flamegraph'
 
 const NO_BLOCKERS: ReadonlySet<string> = new Set()
 const TOP_ROWS = 10
+const CAPTURE_ID = /^[0-9a-f]{32}$/
 
 // Reasons A and B are not like-for-like; shares still compute, but mean less.
 function mismatches(a: CaptureSummary, b: CaptureSummary, view: StackKind): string[] {
@@ -58,17 +63,35 @@ export function CompareView({ history, nowMs }: Props) {
   const [side, setSide] = useState<WidthSide>('candidate')
   const [focus, setFocus] = useState<Frame[] | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
+  const [added, setAdded] = useState<string[]>([]) // newest first
+  const [draftId, setDraftId] = useState('')
 
-  // Default: newest finished capture is B, the one before it is A.
+  // Session captures first (newest first), then IDs added by hand.
+  const ids = useMemo(() => {
+    const own = finished.map((s) => s.capture_id)
+    return [...own, ...added.filter((id) => !own.includes(id))]
+  }, [finished, added])
+
+  // Default: newest is B, the one before it is A.
   useEffect(() => {
-    const ids = new Set(finished.map((s) => s.capture_id))
-    if (!candidateId || !ids.has(candidateId)) setCandidateId(finished[0]?.capture_id ?? null)
-    if (!baselineId || !ids.has(baselineId)) setBaselineId(finished[1]?.capture_id ?? null)
-  }, [finished, baselineId, candidateId])
+    if (!candidateId || !ids.includes(candidateId)) setCandidateId(ids[0] ?? null)
+    if (!baselineId || !ids.includes(baselineId)) setBaselineId(ids[1] ?? null)
+  }, [ids, baselineId, candidateId])
 
   const baseline = finished.find((s) => s.capture_id === baselineId) ?? null
   const candidate = finished.find((s) => s.capture_id === candidateId) ?? null
-  const ready = baseline !== null && candidate !== null && baselineId !== candidateId
+  const ready = baselineId !== null && candidateId !== null && baselineId !== candidateId
+  const draft = draftId.trim().toLowerCase()
+  const draftOk = CAPTURE_ID.test(draft)
+
+  const addCapture = () => {
+    if (!draftOk) return
+    setAdded((a) => [draft, ...a.filter((x) => x !== draft)])
+    // The new capture becomes B; the previous B moves to A.
+    setBaselineId(candidateId)
+    setCandidateId(draft)
+    setDraftId('')
+  }
 
   useEffect(() => {
     setResult(null)
@@ -125,24 +148,60 @@ export function CompareView({ history, nowMs }: Props) {
     </div>
   )
 
-  if (finished.length < 2) {
+  const addForm = (
+    <form
+      className="compare-add"
+      aria-label="Add a capture by ID"
+      onSubmit={(e) => {
+        e.preventDefault()
+        addCapture()
+      }}
+    >
+      <label className="field">
+        <span>Add a saved capture by ID</span>
+        <input
+          className="input mono compare-select"
+          placeholder="32 hex characters, e.g. from artifacts/"
+          value={draftId}
+          onChange={(e) => setDraftId(e.target.value)}
+          aria-invalid={draft !== '' && !draftOk}
+          spellCheck={false}
+        />
+      </label>
+      <button className="pill" type="submit" disabled={!draftOk}>
+        Add
+      </button>
+      {draft !== '' && !draftOk && <span className="muted">A capture ID is 32 hex characters.</span>}
+    </form>
+  )
+
+  if (ids.length < 2) {
     return (
       <>
         {head}
         <p className="panel empty">
-          Comparing needs two finished captures from this session. {finished.length === 1 ? 'You have one.' : 'You have none yet.'}
+          Comparing needs two finished captures. {ids.length === 1 ? 'You have one.' : 'You have none yet.'} Run captures
+          here, or add ones saved by the CLI.
         </p>
+        {addForm}
       </>
     )
+  }
+
+  const optionLabel = (id: string) => {
+    const s = finished.find((x) => x.capture_id === id)
+    return s
+      ? `${id.slice(0, 8)} · PID ${s.config.pid} · ${s.config.mode} · ${timeAgo(s.created_at, nowMs)}`
+      : `${id.slice(0, 8)} · added by ID`
   }
 
   const picker = (label: string, value: string | null, onChange: (id: string) => void) => (
     <label className="field">
       <span>{label}</span>
       <select className="input mono compare-select" value={value ?? ''} onChange={(e) => onChange(e.target.value)}>
-        {finished.map((s) => (
-          <option key={s.capture_id} value={s.capture_id}>
-            {s.capture_id.slice(0, 8)} · PID {s.config.pid} · {s.config.mode} · {timeAgo(s.created_at, nowMs)}
+        {ids.map((id) => (
+          <option key={id} value={id}>
+            {optionLabel(id)}
           </option>
         ))}
       </select>
@@ -152,6 +211,7 @@ export function CompareView({ history, nowMs }: Props) {
   return (
     <>
       {head}
+      {addForm}
 
       <div className="capture-bar">
         {picker('Baseline · A', baselineId, setBaselineId)}
@@ -202,7 +262,7 @@ export function CompareView({ history, nowMs }: Props) {
           <section className="panel" aria-label="Differential flamegraph">
             <div className="compare-legend">
               <span className="muted">
-                Width: {side === 'candidate' ? 'B' : 'A'} · A {fmtInt(result.baseline_samples)} samples · B{' '}
+                Width: {side === 'candidate' ? 'B' : 'A'} · {result.mode} · A {fmtInt(result.baseline_samples)} samples · B{' '}
                 {fmtInt(result.candidate_samples)} samples
               </span>
               <span className="legend">
