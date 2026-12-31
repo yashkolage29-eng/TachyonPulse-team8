@@ -6,6 +6,10 @@ declare module 'd3-flame-graph' {
         name: string
         value: number
         children?: FlameDatum[]
+        // Differential graph only (dashboard/src/diff.ts DiffNode).
+        base?: number
+        cand?: number
+        delta?: number
     }
 
     export type FlameNode = HierarchyRectangularNode<FlameDatum>

@@ -6,7 +6,7 @@ import type {
   CaptureConfig,
   CaptureSummary,
   ComparisonRequest,
-  ComparisonResult,
+  Comparison,
   ErrorDetail,
   ProfileNode,
   StackKind,
@@ -54,7 +54,7 @@ export interface Api {
   stopCapture(id: string): Promise<CaptureSummary>
   getProfile(id: string, view: StackKind, signal?: AbortSignal): Promise<ProfileNode>
   getFindings(id: string, signal?: AbortSignal): Promise<BlockerFinding[]>
-  compare(req: ComparisonRequest, signal?: AbortSignal): Promise<ComparisonResult>
+  compare(req: ComparisonRequest, signal?: AbortSignal): Promise<Comparison>
   foldedUrl(id: string, view: StackKind): string
   // Opens WS /captures/{id}/stream. Returns a function that closes it.
   openStream(id: string, view: StackKind, handlers: StreamHandlers): () => void
@@ -111,7 +111,7 @@ export const httpApi: Api = {
     (await request<{ findings: BlockerFinding[] }>(`/captures/${id(captureId)}/findings`, { signal }))
       .findings,
   compare: (req, signal) =>
-    request<ComparisonResult>('/comparisons', { method: 'POST', body: JSON.stringify(req), signal }),
+    request<Comparison>('/comparisons', { method: 'POST', body: JSON.stringify(req), signal }),
   foldedUrl: (captureId, view) => `${BASE}/captures/${id(captureId)}/folded?view=${view}`,
   openStream: (captureId, view, handlers) => {
     // Same origin as the page: Vite proxies /api (ws too) to the API in dev.
