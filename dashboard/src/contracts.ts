@@ -116,8 +116,11 @@ export interface ComparisonResult {
     stacks: StackDelta[]
 }
 
-// WS /api/v1/captures/{capture_id}/stream: a full profile snapshot every
-// 2 s, then one summary event when the capture reaches a terminal status.
+// WS /api/v1/captures/{capture_id}/stream?view=: a full profile snapshot
+// every 2 s, then one summary event when the capture reaches a terminal
+// status. Not a draft: mirrors src/tachyonpulse/api/stream.py and
+// docs/websocket-stream-contract.md on main. Sequence restarts at 1 on
+// each connection.
 export type StreamEvent =
     | { type: 'profile'; sequence: number; capture_id: string; view: StackKind; profile: ProfileNode }
     | { type: 'summary'; sequence: number; capture_id: string; summary: CaptureSummary }
