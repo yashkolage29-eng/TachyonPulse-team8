@@ -84,27 +84,43 @@ export interface ProfileNode {
     children: ProfileNode[]
 }
 
-export type ProfileView = 'thread' | 'task'
+// --- Week 3 drafts (docs/design.md, "Proposed differential contract" and
+// "Proposed WebSocket"). Not on the server yet: change these when P1/P2 fix
+// the real shapes, in the same PR.
 
-export interface StackDelta{
-    frames: Frame[] // root -> leaf, line_number always null
-    baseline_count: number
-    candidate_count: number
-    baseline_share: number  // 0-1
-    candidate_share: number
-    delta_share: number //candidate - baseline > 0 means grew
-}
-
-export interface Comparison {
+// POST /api/v1/comparisons
+export interface ComparisonRequest {
     baseline_capture_id: string
     candidate_capture_id: string
-    view: ProfileView
-    mode: Mode
-    baseline_samples: number
-    candidate_samples: number
-    stacks: StackDelta[] //biggest |delta_share| first
-    schema_version: number
+    view: StackKind
 }
+
+// One folded stack. Shares are fractions of each capture's own total
+// samples (0..1), so delta_share * 100 is percentage points. Sample share,
+// not CPU time.
+export interface StackDelta {
+    stack: string[] // frame labels, root -> leaf
+    baseline_count: number
+    candidate_count: number
+    baseline_share: number
+    candidate_share: number
+    delta_share: number // candidate_share - baseline_share
+}
+
+export interface ComparisonResult {
+    baseline_capture_id: string
+    candidate_capture_id: string
+    view: StackKind
+    baseline_total_samples: number
+    candidate_total_samples: number
+    stacks: StackDelta[]
+}
+
+// WS /api/v1/captures/{capture_id}/stream: a full profile snapshot every
+// 2 s, then one summary event when the capture reaches a terminal status.
+export type StreamEvent =
+    | { type: 'profile'; sequence: number; capture_id: string; view: StackKind; profile: ProfileNode }
+    | { type: 'summary'; sequence: number; capture_id: string; summary: CaptureSummary }
 
 export const DEFAULT_CONFIG: CaptureConfig = {
     pid : 0,
