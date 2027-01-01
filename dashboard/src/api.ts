@@ -5,10 +5,25 @@ import type {
   BlockerFinding,
   CaptureConfig,
   CaptureSummary,
+  ComparisonRequest,
+  ComparisonResult,
   ErrorDetail,
   ProfileNode,
   StackKind,
+  StreamEvent,
 } from './contracts'
+
+// Callbacks for one stream connection. onClose fires once, when the
+// connection ends for any reason other than the caller closing it.
+export interface StreamHandlers {
+  onOpen: () => void
+  onEvent: (event: StreamEvent) => void
+  onClose: (code?: number) => void // WebSocket close code, when there is one
+}
+
+// The server closes with this for a bad capture ID or view
+// (docs/websocket-stream-contract.md): retrying cannot help.
+export const CLOSE_POLICY_VIOLATION = 1008
 
 export class ApiError extends Error {
   readonly code: string
@@ -39,7 +54,10 @@ export interface Api {
   stopCapture(id: string): Promise<CaptureSummary>
   getProfile(id: string, view: StackKind, signal?: AbortSignal): Promise<ProfileNode>
   getFindings(id: string, signal?: AbortSignal): Promise<BlockerFinding[]>
+  compare(req: ComparisonRequest, signal?: AbortSignal): Promise<ComparisonResult>
   foldedUrl(id: string, view: StackKind): string
+  // Opens WS /captures/{id}/stream. Returns a function that closes it.
+  openStream(id: string, view: StackKind, handlers: StreamHandlers): () => void
 }
 
 const BASE = '/api/v1'
@@ -92,5 +110,54 @@ export const httpApi: Api = {
   getFindings: async (captureId, signal) =>
     (await request<{ findings: BlockerFinding[] }>(`/captures/${id(captureId)}/findings`, { signal }))
       .findings,
+  compare: (req, signal) =>
+    request<ComparisonResult>('/comparisons', { method: 'POST', body: JSON.stringify(req), signal }),
   foldedUrl: (captureId, view) => `${BASE}/captures/${id(captureId)}/folded?view=${view}`,
+  openStream: (captureId, view, handlers) => {
+    // Same origin as the page: Vite proxies /api (ws too) to the API in dev.
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
+    const ws = new WebSocket(`${scheme}://${location.host}${BASE}/captures/${id(captureId)}/stream?view=${view}`)
+    ws.onopen = handlers.onOpen
+    ws.onmessage = (msg) => {
+      const event = parseStreamEvent(msg.data)
+      if (event) handlers.onEvent(event)
+      else console.warn('TachyonPulse: ignored a malformed stream message')
+    }
+    // onerror is always followed by onclose, so onClose fires once.
+    ws.onclose = (e) => handlers.onClose(e.code)
+    return () => {
+      ws.onopen = ws.onmessage = ws.onclose = null
+      ws.close()
+    }
+  },
+}
+
+const isProfileNode = (n: unknown): n is ProfileNode => {
+  const p = n as ProfileNode
+  return (
+    typeof p === 'object' &&
+    p !== null &&
+    typeof p.name === 'string' &&
+    typeof p.value === 'number' &&
+    Array.isArray(p.children) &&
+    p.children.every(isProfileNode)
+  )
+}
+
+// The stream is untrusted input: drop anything that is not a StreamEvent
+// rather than hand a half-shaped object to the flamegraph.
+function parseStreamEvent(data: unknown): StreamEvent | null {
+  if (typeof data !== 'string') return null
+  let e: Record<string, unknown> | null
+  try {
+    e = JSON.parse(data)
+  } catch {
+    return null
+  }
+  if (typeof e !== 'object' || e === null) return null
+  if (typeof e.sequence !== 'number' || typeof e.capture_id !== 'string') return null
+  if (e.type === 'profile' && (e.view === 'thread' || e.view === 'task') && isProfileNode(e.profile))
+    return e as StreamEvent
+  if (e.type === 'summary' && typeof e.summary === 'object' && e.summary !== null) return e as StreamEvent
+  return null
 }

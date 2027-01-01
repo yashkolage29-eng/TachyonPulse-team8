@@ -13,6 +13,7 @@
     --red: #f0524f;
     --red-text: #ff6b67;
     --orange: #ff7a45;
+    --blue: #6aa8ff;
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     font-family: Geist, system-ui, sans-serif;
     color: var(--text);
@@ -774,6 +775,104 @@ button:disabled {
     text-align: right;
 }
 
+/* Live and compare pages */
+.page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 16px;
+}
+
+.page-head h1 {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+}
+
+.live-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 12px;
+    align-items: start;
+}
+
+.panel.stale {
+    opacity: 0.55;
+    transition: opacity 0.3s;
+}
+
+.live-side {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.side-empty {
+    margin: 0;
+    font-size: 14px;
+}
+
+.side-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 13px;
+}
+
+.side-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 10px;
+}
+
+.side-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.side-bar {
+    grid-column: 1 / -1;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--chip);
+    overflow: hidden;
+}
+
+.side-bar > span {
+    display: block;
+    height: 100%;
+    background: var(--green);
+}
+
+.compare-select {
+    width: 320px;
+    max-width: 100%;
+}
+
+.banner-warn {
+    background: #2b2619;
+    box-shadow: inset 0 0 0 1px #6b5a35;
+    color: #e8c37a;
+}
+
+.compare-legend {
+    margin: 0 0 12px;
+    font-size: 13px;
+}
+
+.delta-up {
+    color: var(--red-text);
+}
+
+.delta-down {
+    color: var(--blue);
+}
+
 @keyframes rise {
     from {
         opacity: 0;
@@ -809,6 +908,10 @@ button:disabled {
 
     .sidebar {
         max-width: none;
+    }
+
+    .live-grid {
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .big {

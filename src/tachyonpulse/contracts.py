@@ -21,6 +21,7 @@ CaptureStatus = Literal[
     "queued", "running", "stopping", "completed", "cancelled", "failed"
 ]
 Confidence = Literal["suspected", "confirmed"]
+ProfileView = Literal["thread", "task"]         #never mix both in one profile
 TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "cancelled", "failed"})
 
 class InvalidConfig(ValueError):
@@ -121,6 +122,28 @@ class ProfileNode:
     name: str
     value: int = 0
     children: list[ProfileNode] = field(default_factory=list)
+
+@dataclass(frozen=True, slots=True)
+class StackDelta:
+    """One call stack, counted in two captures. A share is count / total samples."""
+    frames: tuple[Frame, ...]       #root -> leaf, line_number always none
+    baseline_count: int
+    candidate_count: int
+    baseline_share: float         #0.0 - 1.0
+    candidate_share: float
+    delta_share: float              # candidate - baseline; > 0 means grew
+
+@dataclass(frozen=True, slots=True)
+class Comparison:
+    """Candidate vs baseline. Shares are sample frequency, not CPU seconds."""
+    baseline_capture_id: str
+    candidate_capture_id: str
+    view: ProfileView
+    mode: Mode
+    baseline_samples: int       #records in this view, not in capture
+    candidate_samples: int
+    stacks: tuple[StackDelta, ...]  # biggest abs(delta_share) first
+    schema_version: int = SCHEMA_VERSION
 
 def to_json_dict(obj) -> dict:
     """Plain dict ready for json.dumps (tuples become lists)."""

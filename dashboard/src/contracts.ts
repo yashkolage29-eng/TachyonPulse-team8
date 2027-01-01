@@ -84,6 +84,47 @@ export interface ProfileNode {
     children: ProfileNode[]
 }
 
+// --- Week 3 drafts (docs/design.md, "Proposed differential contract" and
+// "Proposed WebSocket"). Not on the server yet: change these when P1/P2 fix
+// the real shapes, in the same PR.
+
+// POST /api/v1/comparisons
+export interface ComparisonRequest {
+    baseline_capture_id: string
+    candidate_capture_id: string
+    view: StackKind
+}
+
+// One folded stack. Shares are fractions of each capture's own total
+// samples (0..1), so delta_share * 100 is percentage points. Sample share,
+// not CPU time.
+export interface StackDelta {
+    stack: string[] // frame labels, root -> leaf
+    baseline_count: number
+    candidate_count: number
+    baseline_share: number
+    candidate_share: number
+    delta_share: number // candidate_share - baseline_share
+}
+
+export interface ComparisonResult {
+    baseline_capture_id: string
+    candidate_capture_id: string
+    view: StackKind
+    baseline_total_samples: number
+    candidate_total_samples: number
+    stacks: StackDelta[]
+}
+
+// WS /api/v1/captures/{capture_id}/stream?view=: a full profile snapshot
+// every 2 s, then one summary event when the capture reaches a terminal
+// status. Not a draft: mirrors src/tachyonpulse/api/stream.py and
+// docs/websocket-stream-contract.md on main. Sequence restarts at 1 on
+// each connection.
+export type StreamEvent =
+    | { type: 'profile'; sequence: number; capture_id: string; view: StackKind; profile: ProfileNode }
+    | { type: 'summary'; sequence: number; capture_id: string; summary: CaptureSummary }
+
 export const DEFAULT_CONFIG: CaptureConfig = {
     pid : 0,
     sample_rate_hz: 100,
