@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
+from typing import Literal
 from typing import Protocol
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
 
 from tachyonpulse.api.stream import (
     CaptureFinished, ProfileUpdate, ProfileView, StreamError, StreamEvent,
 )
 from tachyonpulse.api.stream_hub import ProfileStreamHub
+from tachyonpulse.api.comparisons import compare_captures
+from tachyonpulse.profiles.store import ProfileStore
 
 _CAPTURE_ID = re.compile(r"[0-9a-f]{32}")
+
+
+class ComparisonRequest(BaseModel):
+    baseline_capture_id: str
+    candidate_capture_id: str
+    view: Literal["thread", "task"] = "thread"
 
 
 class ProfileStreamProvider(Protocol):
@@ -26,6 +36,7 @@ def create_app(
     stream_provider: ProfileStreamProvider | None = None,
     *,
     stream_hub: ProfileStreamHub | None = None,
+    profile_store: ProfileStore | None = None,
 ) -> FastAPI:
     """Build the API with either a stream provider or the built-in hub."""
     if stream_provider is not None and stream_hub is not None:
@@ -35,6 +46,19 @@ def create_app(
     app.state.profile_stream_provider = (
         stream_provider if stream_hub is None else stream_hub.subscribe
     )
+    app.state.profile_store = profile_store or ProfileStore()
+
+    @app.post("/api/v1/comparisons")
+    async def comparisons(request: ComparisonRequest) -> dict:
+        ids = (request.baseline_capture_id, request.candidate_capture_id)
+        if any(_CAPTURE_ID.fullmatch(capture_id) is None for capture_id in ids):
+            raise HTTPException(status_code=422, detail="invalid capture_id")
+        try:
+            return compare_captures(app.state.profile_store, *ids, request.view)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="capture artifacts not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.websocket("/api/v1/captures/{capture_id}/stream")
     async def profile_stream(websocket: WebSocket, capture_id: str) -> None:

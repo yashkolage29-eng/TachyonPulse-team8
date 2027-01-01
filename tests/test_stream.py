@@ -1,4 +1,5 @@
 import asyncio
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -145,6 +146,26 @@ def test_hub_polls_at_configured_cadence_and_stops_on_finish():
         stream = hub.subscribe(CAPTURE_ID, "thread")
         assert (await anext(stream)).type == "profile"
         assert (await anext(stream)).type == "summary"
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_slow_stream_subscriber_only_keeps_latest_snapshot():
+    async def scenario():
+        hub = ProfileStreamHub()
+        stream = hub.subscribe(CAPTURE_ID, "thread")
+        waiter = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        await hub.publish(CAPTURE_ID, "thread", ProfileNode("first", 1))
+        await waiter
+        started = time.perf_counter()
+        for value in range(2, 1002):
+            await hub.publish(CAPTURE_ID, "thread", ProfileNode("latest", value))
+        elapsed_s = time.perf_counter() - started
+        newest = await anext(stream)
+        assert newest.profile.name == "latest" and newest.profile.value == 1001
+        assert elapsed_s < 5, f"1,000 latest-only updates took {elapsed_s:.2f}s"
         await stream.aclose()
 
     asyncio.run(scenario())
