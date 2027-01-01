@@ -133,6 +133,15 @@ class StackDelta:
     candidate_share: float
     delta_share: float              # candidate - baseline; > 0 means grew
 
+
+@dataclass(frozen=True, slots=True)
+class FunctionRegression:
+    """A function whose own (leaf) share grew by more than sampling noise."""
+    frame: Frame            #line_number always None
+    baseline_share: float   #0.0-1.0
+    candidate_share: float
+    delta_share: float      #candidate - baseline, always > 0
+
 @dataclass(frozen=True, slots=True)
 class Comparison:
     """Candidate vs baseline. Shares are sample frequency, not CPU seconds."""
@@ -144,6 +153,7 @@ class Comparison:
     candidate_samples: int
     stacks: tuple[StackDelta, ...]  # biggest abs(delta_share) first
     schema_version: int = SCHEMA_VERSION
+    regressions: tuple[FunctionRegression, ...] = ()   #biggest delta first
 
 def to_json_dict(obj) -> dict:
     """Plain dict ready for json.dumps (tuples become lists)."""

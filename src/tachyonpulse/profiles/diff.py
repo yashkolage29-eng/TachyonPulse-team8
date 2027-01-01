@@ -1,13 +1,14 @@
 """Differential comparison of two snapshots. Owner: P1.
 
-Pure function: no disk, no clock. Says what changed, not whether it matters;
-regression rules (Day 14) build on top of this.
+Pure function: no disk, no clock. Pure function: no disk, no clock. 
+Which changes count as regressions is decided in regressions.py.
 """
 
 from __future__ import annotations
 
 from tachyonpulse.contracts import Comparison, StackDelta
 from tachyonpulse.profiles.aggregate import frame_label
+from tachyonpulse.profiles.regressions import find_regressions
 from tachyonpulse.profiles.snapshot import ComparisonError, ProfileSnapshot
 
 def compare(baseline: ProfileSnapshot, candidate: ProfileSnapshot) -> Comparison:
@@ -44,4 +45,5 @@ def compare(baseline: ProfileSnapshot, candidate: ProfileSnapshot) -> Comparison
         baseline_samples=base_total,
         candidate_samples=cand_total,
         stacks=tuple(deltas),
+        regressions=find_regressions(deltas, base_total, cand_total),
     )
