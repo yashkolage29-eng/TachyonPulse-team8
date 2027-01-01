@@ -7,15 +7,16 @@ from collections.abc import AsyncIterator
 from typing import Literal
 from typing import Protocol
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
 from tachyonpulse.api.stream import (
     CaptureFinished, ProfileUpdate, ProfileView, StreamError, StreamEvent,
 )
 from tachyonpulse.api.stream_hub import ProfileStreamHub
+from tachyonpulse.api.health import HealthCheckConfig, HealthMonitor
 from tachyonpulse.contracts import ErrorDetail, to_json_dict
 from tachyonpulse.profiles.diff import compare
 from tachyonpulse.profiles.snapshot import ComparisonError, load_snapshot
@@ -33,6 +34,13 @@ class ComparisonRequest(BaseModel):
     baseline_capture_id: str
     candidate_capture_id: str
     view: Literal["thread", "task"] = "thread"
+
+
+class HealthMonitorRequest(BaseModel):
+    url: str
+    interval_s: float = Field(default=5.0, ge=0.1, le=3600)
+    timeout_s: float = Field(default=1.0, ge=0.1, le=60)
+    failure_threshold: int = Field(default=3, ge=1, le=100)
 
 
 class ProfileStreamProvider(Protocol):
@@ -56,6 +64,7 @@ def create_app(
         stream_provider if stream_hub is None else stream_hub.subscribe
     )
     app.state.profile_store = store or ProfileStore()
+    app.state.health_monitor = None
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -76,6 +85,35 @@ def create_app(
             status = _COMPARISON_STATUS.get(exc.detail.code, 400)
             return JSONResponse({"error": to_json_dict(exc.detail)}, status_code=status)
         return JSONResponse(to_json_dict(result))
+
+    @app.post("/api/v1/health-monitor")
+    async def configure_health_monitor(body: HealthMonitorRequest) -> dict:
+        try:
+            config = HealthCheckConfig(**body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        previous: HealthMonitor | None = app.state.health_monitor
+        if previous is not None:
+            await previous.stop()
+        monitor = HealthMonitor(config)
+        app.state.health_monitor = monitor
+        await monitor.start()
+        return monitor.to_payload()
+
+    @app.get("/api/v1/health-monitor")
+    async def health_monitor_status() -> dict:
+        monitor: HealthMonitor | None = app.state.health_monitor
+        if monitor is None:
+            raise HTTPException(status_code=404, detail="health monitor is not configured")
+        return monitor.to_payload()
+
+    @app.delete("/api/v1/health-monitor", status_code=204)
+    async def stop_health_monitor() -> Response:
+        monitor: HealthMonitor | None = app.state.health_monitor
+        if monitor is not None:
+            await monitor.stop()
+            app.state.health_monitor = None
+        return Response(status_code=204)
 
     @app.websocket("/api/v1/captures/{capture_id}/stream")
     async def profile_stream(websocket: WebSocket, capture_id: str) -> None:
