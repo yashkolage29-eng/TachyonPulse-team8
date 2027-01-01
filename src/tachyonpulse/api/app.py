@@ -1,4 +1,4 @@
-"""FastAPI entry point for the live profile WebSocket endpoint."""
+"""FastAPI entry point for capture comparisons and profile streaming."""
 
 from __future__ import annotations
 
@@ -7,17 +7,26 @@ from collections.abc import AsyncIterator
 from typing import Literal
 from typing import Protocol
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
+from fastapi.responses import JSONResponse
 
 from tachyonpulse.api.stream import (
     CaptureFinished, ProfileUpdate, ProfileView, StreamError, StreamEvent,
 )
 from tachyonpulse.api.stream_hub import ProfileStreamHub
-from tachyonpulse.api.comparisons import compare_captures
+from tachyonpulse.contracts import ErrorDetail, to_json_dict
+from tachyonpulse.profiles.diff import compare
+from tachyonpulse.profiles.snapshot import ComparisonError, load_snapshot
 from tachyonpulse.profiles.store import ProfileStore
 
 _CAPTURE_ID = re.compile(r"[0-9a-f]{32}")
+_COMPARISON_STATUS = {
+    "CAPTURE_NOT_FOUND": 404,
+    "PROFILE_NOT_READY": 409,
+    "INCOMPARABLE_CAPTURES": 422,
+}
 
 
 class ComparisonRequest(BaseModel):
@@ -36,9 +45,9 @@ def create_app(
     stream_provider: ProfileStreamProvider | None = None,
     *,
     stream_hub: ProfileStreamHub | None = None,
-    profile_store: ProfileStore | None = None,
+    store: ProfileStore | None = None,
 ) -> FastAPI:
-    """Build the API with either a stream provider or the built-in hub."""
+    """Build the API with a shared ProfileStore and a stream provider or hub."""
     if stream_provider is not None and stream_hub is not None:
         raise ValueError("pass stream_provider or stream_hub, not both")
     app = FastAPI(title="TachyonPulse API", version="1")
@@ -46,19 +55,27 @@ def create_app(
     app.state.profile_stream_provider = (
         stream_provider if stream_hub is None else stream_hub.subscribe
     )
-    app.state.profile_store = profile_store or ProfileStore()
+    app.state.profile_store = store or ProfileStore()
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        fields = sorted({".".join(str(p) for p in e["loc"][1:]) for e in exc.errors()})
+        detail = ErrorDetail("INVALID_REQUEST", f"invalid fields: {', '.join(fields)}", False)
+        return JSONResponse({"error": to_json_dict(detail)}, status_code=400)
 
     @app.post("/api/v1/comparisons")
-    async def comparisons(request: ComparisonRequest) -> dict:
-        ids = (request.baseline_capture_id, request.candidate_capture_id)
-        if any(_CAPTURE_ID.fullmatch(capture_id) is None for capture_id in ids):
-            raise HTTPException(status_code=422, detail="invalid capture_id")
+    def comparisons(body: ComparisonRequest, request: Request) -> JSONResponse:
+        if body.baseline_capture_id == body.candidate_capture_id:
+            detail = ErrorDetail("INVALID_COMPARISON", "pick two different captures", False)
+            return JSONResponse({"error": to_json_dict(detail)}, status_code=400)
         try:
-            return compare_captures(app.state.profile_store, *ids, request.view)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="capture artifacts not found") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            baseline = load_snapshot(request.app.state.profile_store, body.baseline_capture_id, body.view)
+            candidate = load_snapshot(request.app.state.profile_store, body.candidate_capture_id, body.view)
+            result = compare(baseline, candidate)
+        except ComparisonError as exc:
+            status = _COMPARISON_STATUS.get(exc.detail.code, 400)
+            return JSONResponse({"error": to_json_dict(exc.detail)}, status_code=status)
+        return JSONResponse(to_json_dict(result))
 
     @app.websocket("/api/v1/captures/{capture_id}/stream")
     async def profile_stream(websocket: WebSocket, capture_id: str) -> None:
