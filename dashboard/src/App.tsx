@@ -3,6 +3,8 @@ import { api, useCapture } from './captureState'
 import { useLiveFeed } from './liveFeed'
 import { DEFAULT_CONFIG, TERMINAL_STATUSES, type BlockerFinding, type CaptureConfig } from './contracts'
 import { frameLabel, leafFrame } from './format'
+import { filterProfile, NO_FILTER, type ProfileFilter } from './filter'
+import { FilterBar } from './components/FilterBar'
 import { Sidebar, type Section } from './components/Sidebar'
 import { CapturePanel } from './components/CapturePanel'
 import { CapabilitiesTile, StatTiles } from './components/StatTiles'
@@ -55,8 +57,13 @@ export default function App() {
     [findings],
   )
 
+  const [filter, setFilter] = useState<ProfileFilter>(NO_FILTER)
+  const shownProfile = useMemo(() => profile && filterProfile(profile, filter), [profile, filter])
+
   // A new capture clears the old selection.
   useEffect(() => setSelected(null), [summary?.capture_id])
+  // Entry frames differ per capture and per view, so filters do not carry over.
+  useEffect(() => setFilter(NO_FILTER), [summary?.capture_id, view])
 
   const navigate = (s: Section) => {
     setSection(s)
@@ -221,8 +228,24 @@ export default function App() {
                     cap.start(s.config)
                   }}
                 />
-              ) : profile ? (
-                <Flamegraph profile={profile} blockerLabels={blockerLabels} focus={selected?.frames ?? null} />
+              ) : profile && shownProfile ? (
+                <>
+                  {profile.value > 0 && (
+                    <FilterBar
+                      profile={profile}
+                      shownSamples={shownProfile.value}
+                      view={view}
+                      filter={filter}
+                      onChange={setFilter}
+                    />
+                  )}
+                  <Flamegraph
+                    profile={shownProfile}
+                    blockerLabels={blockerLabels}
+                    focus={selected?.frames ?? null}
+                    emptyText={profile.value > 0 ? 'No stacks match these filters.' : undefined}
+                  />
+                </>
               ) : (
                 <p className="empty">
                   {!summary

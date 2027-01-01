@@ -71,6 +71,11 @@ button:disabled {
     color: var(--red-text);
 }
 
+/* Search matches in the flamegraph (Flamegraph.tsx MATCH_COLOR). */
+.text-amber {
+    color: #f5c04a;
+}
+
 .spacer {
     flex: 1 1 0;
 }
@@ -681,7 +686,47 @@ button:disabled {
 
 .flame-actions {
     display: flex;
-    justify-content: flex-end;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    font-size: 14px;
+}
+
+.flame-search .input {
+    width: min(320px, 100%);
+}
+
+/* Thread and function filters (FilterBar.tsx) */
+.filter-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+}
+
+.filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.filter-label {
+    width: 72px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.filter-input {
+    width: min(300px, 100%);
+}
+
+/* The panel is already --tile, so a pressed pill needs a lighter fill to show. */
+.filter-bar .pill[aria-pressed='true'] {
+    background: var(--chip);
 }
 
 .flame-host {

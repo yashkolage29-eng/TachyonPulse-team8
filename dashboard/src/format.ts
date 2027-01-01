@@ -13,6 +13,12 @@ export function frameLabel(f: Frame): string {
     return `${f.function_name} (${f.file_path}${line})`
 }
 
+// Plain, case-insensitive substring match on a frame label, so a term can
+// name a function or a file. Not a regex: typed text like "run(" is literal.
+export function matchesLabel(label: string, term: string): boolean {
+    return term !== '' && label.toLowerCase().includes(term.toLowerCase())
+}
+
 export function frameLocation(f: Frame): string {
     if(!f.file_path) return 'built-in'
     return f.line_number == null ? f.file_path : `${f.file_path}:${f.line_number}`
