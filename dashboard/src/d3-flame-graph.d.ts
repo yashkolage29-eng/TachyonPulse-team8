@@ -12,7 +12,8 @@ declare module 'd3-flame-graph' {
         delta?: number
     }
 
-    export type FlameNode = HierarchyRectangularNode<FlameDatum>
+    // highlight is set by search() on matching frames and cleared by clear().
+    export type FlameNode = HierarchyRectangularNode<FlameDatum> & { highlight?: boolean }
 
     export interface FlameGraph {
         (selection: unknown): void
@@ -26,6 +27,11 @@ declare module 'd3-flame-graph' {
         setColorMapper(fn: (d: FlameNode, originalColor: string) => string): FlameGraph
         onHover(fn: (d: FlameNode) => void): FlameGraph
         onClick(fn: (d: FlameNode) => void): FlameGraph
+        // sum counts each matching subtree once, so nested matches are not doubled.
+        setSearchMatch(fn: (d: FlameNode, term: string) => boolean): FlameGraph
+        setSearchHandler(fn: (results: FlameNode[], sum: number, total: number) => void): FlameGraph
+        search(term: string): void
+        clear(): void
         update(data?: FlameDatum): FlameGraph
         zoomTo(d: FlameNode): void
         resetZoom(): void

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { select } from 'd3-selection'
 import flamegraph, { type FlameGraph, type FlameNode } from 'd3-flame-graph'
 import type { Frame, ProfileNode } from '../contracts'
-import { fmtInt, frameLabel } from '../format'
+import { fmtInt, frameLabel, matchesLabel } from '../format'
 
 interface Props {
   profile: ProfileNode
@@ -11,7 +11,18 @@ interface Props {
   // Optional overrides, used by the Compare page's differential graph.
   colorFor?: (d: FlameNode) => string
   describe?: (d: FlameNode) => ReactNode // extra hover details
+  emptyText?: string // shown instead of the graph when profile.value is 0
 }
+
+interface SearchResult {
+  frames: number // matching frames, nested ones included
+  samples: number // samples under a match, each subtree counted once
+  total: number // samples in the whole profile, not just the zoomed part
+}
+
+// Search matches win over every other colour, blockers included, so a
+// match is never hidden. Amber is not used anywhere else in the graph.
+const MATCH_COLOR = '#F5C04A'
 
 interface Hover {
   name: string
@@ -53,7 +64,7 @@ function findPath(root: FlameNode, frames: Frame[]): FlameNode | null {
   return best
 }
 
-export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe }: Props) {
+export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe, emptyText }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const chart = useRef<FlameGraph | null>(null)
   const labels = useRef(blockerLabels)
@@ -62,6 +73,9 @@ export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe }
   const custom = useRef({ colorFor, describe })
   custom.current = { colorFor, describe }
   const [hover, setHover] = useState<Hover | null>(null)
+  const [term, setTerm] = useState('')
+  const [found, setFound] = useState<SearchResult | null>(null)
+  const searched = useRef(false)
 
   // Create the chart once; d3 owns everything inside `host`.
   useEffect(() => {
@@ -75,7 +89,14 @@ export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe }
       .selfValue(false)
       .sort(true)
       .transitionDuration(prefersReducedMotion() ? 0 : 600)
-      .setColorMapper((d) => custom.current.colorFor?.(d) ?? frameColor(d.data.name, labels.current.has(d.data.name)))
+      .setColorMapper((d) =>
+        d.highlight
+          ? MATCH_COLOR
+          : (custom.current.colorFor?.(d) ?? frameColor(d.data.name, labels.current.has(d.data.name))),
+      )
+      // The library's default match builds a RegExp from the typed text.
+      .setSearchMatch((d, t) => matchesLabel(d.data.name, t))
+      .setSearchHandler((results, samples, total) => setFound({ frames: results.length, samples, total }))
       .onHover((d) => {
         const kids = (d.children ?? []).reduce((sum, k) => sum + (k.value ?? 0), 0)
         const value = d.value ?? 0
@@ -110,6 +131,24 @@ export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe }
     setHover(null)
   }, [profile])
 
+  // Search. Runs again after every new profile (declared after the update
+  // effect above, so it runs second): update() rebuilds the nodes and drops
+  // their highlight. This keeps a search alive across live snapshots.
+  useEffect(() => {
+    const c = chart.current
+    if (!c) return
+    const t = term.trim()
+    if (t) {
+      c.search(t)
+      searched.current = true
+    } else if (searched.current) {
+      // Only after a search: clear() redraws, and a new profile has no highlights anyway.
+      c.clear()
+      setFound(null)
+      searched.current = false
+    }
+  }, [term, profile])
+
   // Recolour when the findings or the colouring change.
   useEffect(() => {
     chart.current?.update()
@@ -134,11 +173,36 @@ export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe }
   return (
     <div className="flame">
       <div className="flame-actions">
+        <label className="flame-search">
+          <span className="sr-only">Search frames</span>
+          <input
+            className="input"
+            type="search"
+            placeholder="Search function or file"
+            value={term}
+            onChange={(e) => setTerm(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setTerm('')}
+          />
+        </label>
+        {found && (
+          <span className="muted" aria-live="polite">
+            {found.frames === 0 ? (
+              'No matching frames'
+            ) : (
+              <>
+                <b className="mono text-amber">{fmtInt(found.frames)}</b> {found.frames === 1 ? 'frame' : 'frames'} ·{' '}
+                <b className="mono">{fmtInt(found.samples)}</b> samples (
+                {found.total ? ((100 * found.samples) / found.total).toFixed(1) : '0.0'}% of view)
+              </>
+            )}
+          </span>
+        )}
+        <span className="spacer" />
         <button className="pill" onClick={() => chart.current?.resetZoom()}>
           Reset zoom
         </button>
       </div>
-      {empty && <p className="empty">Capture completed with 0 samples. Nothing to draw.</p>}
+      {empty && <p className="empty">{emptyText ?? 'Capture completed with 0 samples. Nothing to draw.'}</p>}
       <div ref={host} className="flame-host" onMouseLeave={() => setHover(null)} hidden={empty} />
       <div className="flame-details" aria-live="polite">
         {hover ? (
