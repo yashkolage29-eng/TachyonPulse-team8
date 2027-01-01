@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { select } from 'd3-selection'
 import flamegraph, { type FlameGraph, type FlameNode } from 'd3-flame-graph'
 import type { Frame, ProfileNode } from '../contracts'
@@ -8,6 +8,9 @@ interface Props {
   profile: ProfileNode
   blockerLabels: ReadonlySet<string>
   focus: Frame[] | null // root -> leaf path of a finding to zoom into
+  // Optional overrides, used by the Compare page's differential graph.
+  colorFor?: (d: FlameNode) => string
+  describe?: (d: FlameNode) => ReactNode // extra hover details
 }
 
 interface Hover {
@@ -16,6 +19,7 @@ interface Hover {
   self: number
   share: number
   blocker: boolean
+  extra: ReactNode
 }
 
 const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -49,11 +53,14 @@ function findPath(root: FlameNode, frames: Frame[]): FlameNode | null {
   return best
 }
 
-export function Flamegraph({ profile, blockerLabels, focus }: Props) {
+export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const chart = useRef<FlameGraph | null>(null)
   const labels = useRef(blockerLabels)
   labels.current = blockerLabels
+  // The chart is created once, so its callbacks read the latest props here.
+  const custom = useRef({ colorFor, describe })
+  custom.current = { colorFor, describe }
   const [hover, setHover] = useState<Hover | null>(null)
 
   // Create the chart once; d3 owns everything inside `host`.
@@ -68,7 +75,7 @@ export function Flamegraph({ profile, blockerLabels, focus }: Props) {
       .selfValue(false)
       .sort(true)
       .transitionDuration(prefersReducedMotion() ? 0 : 600)
-      .setColorMapper((d) => frameColor(d.data.name, labels.current.has(d.data.name)))
+      .setColorMapper((d) => custom.current.colorFor?.(d) ?? frameColor(d.data.name, labels.current.has(d.data.name)))
       .onHover((d) => {
         const kids = (d.children ?? []).reduce((sum, k) => sum + (k.value ?? 0), 0)
         const value = d.value ?? 0
@@ -78,6 +85,7 @@ export function Flamegraph({ profile, blockerLabels, focus }: Props) {
           self: value - kids,
           share: total() ? (100 * value) / total() : 0,
           blocker: labels.current.has(d.data.name),
+          extra: custom.current.describe?.(d) ?? null,
         })
       })
     chart.current = c
@@ -102,10 +110,10 @@ export function Flamegraph({ profile, blockerLabels, focus }: Props) {
     setHover(null)
   }, [profile])
 
-  // Recolour when the findings change.
+  // Recolour when the findings or the colouring change.
   useEffect(() => {
     chart.current?.update()
-  }, [blockerLabels])
+  }, [blockerLabels, colorFor])
 
   // Zoom to a finding, or back out.
   useEffect(() => {
@@ -143,6 +151,7 @@ export function Flamegraph({ profile, blockerLabels, focus }: Props) {
               self <b className="mono">{fmtInt(hover.self)}</b>
             </span>
             {hover.blocker && <span className="text-red">Suspected blocker</span>}
+            {hover.extra}
           </>
         ) : (
           <span>Hover a frame for details · click to zoom · width is share of samples, not time order</span>

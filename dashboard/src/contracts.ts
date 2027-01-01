@@ -84,36 +84,35 @@ export interface ProfileNode {
     children: ProfileNode[]
 }
 
-// --- Week 3 drafts (docs/design.md, "Proposed differential contract" and
-// "Proposed WebSocket"). Not on the server yet: change these when P1/P2 fix
-// the real shapes, in the same PR.
-
-// POST /api/v1/comparisons
+// POST /api/v1/comparisons. Mirrors Comparison and StackDelta in
+// src/tachyonpulse/contracts.py and docs/comparison-contract.md.
 export interface ComparisonRequest {
     baseline_capture_id: string
     candidate_capture_id: string
     view: StackKind
 }
 
-// One folded stack. Shares are fractions of each capture's own total
-// samples (0..1), so delta_share * 100 is percentage points. Sample share,
-// not CPU time.
+// One stack counted in both captures. Shares are fractions of each
+// capture's samples in the view (0..1), so delta_share * 100 is percentage
+// points. Sample share, not CPU time.
 export interface StackDelta {
-    stack: string[] // frame labels, root -> leaf
-    baseline_count: number
+    frames: Frame[] // root -> leaf, line_number always null
+    baseline_count: number // 0: not seen in the baseline
     candidate_count: number
     baseline_share: number
     candidate_share: number
-    delta_share: number // candidate_share - baseline_share
+    delta_share: number // candidate_share - baseline_share; > 0 means grew
 }
 
-export interface ComparisonResult {
+export interface Comparison {
     baseline_capture_id: string
     candidate_capture_id: string
     view: StackKind
-    baseline_total_samples: number
-    candidate_total_samples: number
-    stacks: StackDelta[]
+    mode: Mode
+    baseline_samples: number // samples in this view, not in the capture
+    candidate_samples: number
+    stacks: StackDelta[] // biggest |delta_share| first
+    schema_version: number
 }
 
 // WS /api/v1/captures/{capture_id}/stream?view=: a full profile snapshot

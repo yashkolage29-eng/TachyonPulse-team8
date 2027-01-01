@@ -1,58 +1,35 @@
 // Compare page: baseline A vs candidate B from this session's captures,
-// through POST /api/v1/comparisons (draft contract). Day 11 is the layout:
-// the graph slot shows B's profile in normal colours. Day 14 colours it by
-// delta_share and adds a red/blue legend next to the sample counts.
+// through POST /api/v1/comparisons (docs/comparison-contract.md). The graph
+// is differential: width is one capture's samples, colour is the change in
+// share from A to B (red grew, blue shrank, grey under NOISE_PP). Functions
+// whose self share grew past NOISE_PP are regressions, drawn full red.
+//
+// API v1 has no "list captures" route, so captures saved by the CLI
+// (artifacts/<id>/) are added here by ID. Those have no summary in the
+// dashboard: the server still refuses unlike modes with a 422.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { FlameNode } from 'd3-flame-graph'
 import { api } from '../captureState'
 import { isAbort, toApiError, type ApiError } from '../api'
-import type { CaptureSummary, ComparisonResult, ProfileNode, StackDelta, StackKind } from '../contracts'
-import { timeAgo } from '../format'
+import type { CaptureSummary, Comparison, Frame, StackKind } from '../contracts'
+import {
+  NOISE_PP,
+  buildDiffTree,
+  byFunction,
+  diffColor,
+  fmtPp,
+  maxAbsDelta,
+  pathTo,
+  regressions,
+  type WidthSide,
+} from '../diff'
+import { fmtInt, timeAgo } from '../format'
 import { Flamegraph } from './Flamegraph'
 
 const NO_BLOCKERS: ReadonlySet<string> = new Set()
 const TOP_ROWS = 10
-// Under this many percentage points a change is noise, drawn grey.
-const NOISE_PP = 0.5
-
-interface FunctionDelta {
-  name: string
-  baseline: number // % of samples where this frame is the leaf
-  candidate: number
-  delta: number // percentage points
-}
-
-function byLeaf(stacks: StackDelta[]): FunctionDelta[] {
-  const rows = new Map<string, FunctionDelta>()
-  for (const s of stacks) {
-    const name = s.stack[s.stack.length - 1] ?? '(empty)'
-    const row = rows.get(name) ?? { name, baseline: 0, candidate: 0, delta: 0 }
-    row.baseline += 100 * s.baseline_share
-    row.candidate += 100 * s.candidate_share
-    row.delta += 100 * s.delta_share
-    rows.set(name, row)
-  }
-  return [...rows.values()].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
-}
-
-function candidateTree(stacks: StackDelta[]): ProfileNode {
-  const root: ProfileNode = { name: 'all', value: 0, children: [] }
-  for (const s of stacks) {
-    if (s.candidate_count === 0) continue
-    root.value += s.candidate_count
-    let node = root
-    for (const name of s.stack) {
-      let child = node.children.find((c) => c.name === name)
-      if (!child) {
-        child = { name, value: 0, children: [] }
-        node.children.push(child)
-      }
-      child.value += s.candidate_count
-      node = child
-    }
-  }
-  return root
-}
+const CAPTURE_ID = /^[0-9a-f]{32}$/
 
 // Reasons A and B are not like-for-like; shares still compute, but mean less.
 function mismatches(a: CaptureSummary, b: CaptureSummary, view: StackKind): string[] {
@@ -68,7 +45,6 @@ function mismatches(a: CaptureSummary, b: CaptureSummary, view: StackKind): stri
 }
 
 const deltaClass = (pp: number) => (pp >= NOISE_PP ? 'delta-up' : pp <= -NOISE_PP ? 'delta-down' : 'muted')
-const fmtPp = (pp: number) => `${pp > 0 ? '+' : ''}${pp.toFixed(1)} pp`
 
 interface Props {
   history: CaptureSummary[]
@@ -83,23 +59,44 @@ export function CompareView({ history, nowMs }: Props) {
   const [baselineId, setBaselineId] = useState<string | null>(null)
   const [candidateId, setCandidateId] = useState<string | null>(null)
   const [view, setView] = useState<StackKind>('thread')
-  const [result, setResult] = useState<ComparisonResult | null>(null)
+  const [result, setResult] = useState<Comparison | null>(null)
+  const [side, setSide] = useState<WidthSide>('candidate')
+  const [focus, setFocus] = useState<Frame[] | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
+  const [added, setAdded] = useState<string[]>([]) // newest first
+  const [draftId, setDraftId] = useState('')
 
-  // Default: newest finished capture is B, the one before it is A.
+  // Session captures first (newest first), then IDs added by hand.
+  const ids = useMemo(() => {
+    const own = finished.map((s) => s.capture_id)
+    return [...own, ...added.filter((id) => !own.includes(id))]
+  }, [finished, added])
+
+  // Default: newest is B, the one before it is A.
   useEffect(() => {
-    const ids = new Set(finished.map((s) => s.capture_id))
-    if (!candidateId || !ids.has(candidateId)) setCandidateId(finished[0]?.capture_id ?? null)
-    if (!baselineId || !ids.has(baselineId)) setBaselineId(finished[1]?.capture_id ?? null)
-  }, [finished, baselineId, candidateId])
+    if (!candidateId || !ids.includes(candidateId)) setCandidateId(ids[0] ?? null)
+    if (!baselineId || !ids.includes(baselineId)) setBaselineId(ids[1] ?? null)
+  }, [ids, baselineId, candidateId])
 
   const baseline = finished.find((s) => s.capture_id === baselineId) ?? null
   const candidate = finished.find((s) => s.capture_id === candidateId) ?? null
-  const ready = baseline !== null && candidate !== null && baselineId !== candidateId
+  const ready = baselineId !== null && candidateId !== null && baselineId !== candidateId
+  const draft = draftId.trim().toLowerCase()
+  const draftOk = CAPTURE_ID.test(draft)
+
+  const addCapture = () => {
+    if (!draftOk) return
+    setAdded((a) => [draft, ...a.filter((x) => x !== draft)])
+    // The new capture becomes B; the previous B moves to A.
+    setBaselineId(candidateId)
+    setCandidateId(draft)
+    setDraftId('')
+  }
 
   useEffect(() => {
     setResult(null)
     setError(null)
+    setFocus(null)
     if (!ready) return
     const ctrl = new AbortController()
     api
@@ -111,9 +108,37 @@ export function CompareView({ history, nowMs }: Props) {
     return () => ctrl.abort()
   }, [ready, baselineId, candidateId, view])
 
-  const rows = useMemo(() => (result ? byLeaf(result.stacks) : []), [result])
-  const tree = useMemo(() => (result ? candidateTree(result.stacks) : null), [result])
+  const rows = useMemo(() => (result ? byFunction(result.stacks) : []), [result])
+  const tree = useMemo(() => (result ? buildDiffTree(result, side) : null), [result, side])
+  const maxAbs = useMemo(() => (tree ? maxAbsDelta(tree) : 0), [tree])
+  const regressed = useMemo(() => new Set(regressions(rows).map((r) => r.name)), [rows])
   const changed = rows.filter((r) => Math.abs(r.delta) >= NOISE_PP)
+
+  // A regressed function is drawn at full strength wherever it appears.
+  const colorFor = useCallback(
+    (d: FlameNode) => {
+      const delta = d.data.delta ?? 0
+      return diffColor(delta, regressed.has(d.data.name) && delta > 0 ? 0 : maxAbs)
+    },
+    [maxAbs, regressed],
+  )
+  const describe = useCallback(
+    (d: FlameNode) => {
+      if (!result || d.data.base === undefined || d.data.cand === undefined) return null
+      const a = (100 * d.data.base) / result.baseline_samples
+      const b = (100 * d.data.cand) / result.candidate_samples
+      const delta = d.data.delta ?? 0
+      return (
+        <>
+          <span>
+            A {a.toFixed(1)}% · B {b.toFixed(1)}% · <b className={deltaClass(delta)}>{fmtPp(delta)}</b>
+          </span>
+          {regressed.has(d.data.name) && <span className="text-red">Regression</span>}
+        </>
+      )
+    },
+    [result, regressed],
+  )
   const warnings = baseline && candidate ? mismatches(baseline, candidate, view) : []
 
   const head = (
@@ -123,24 +148,60 @@ export function CompareView({ history, nowMs }: Props) {
     </div>
   )
 
-  if (finished.length < 2) {
+  const addForm = (
+    <form
+      className="compare-add"
+      aria-label="Add a capture by ID"
+      onSubmit={(e) => {
+        e.preventDefault()
+        addCapture()
+      }}
+    >
+      <label className="field">
+        <span>Add a saved capture by ID</span>
+        <input
+          className="input mono compare-select"
+          placeholder="32 hex characters, e.g. from artifacts/"
+          value={draftId}
+          onChange={(e) => setDraftId(e.target.value)}
+          aria-invalid={draft !== '' && !draftOk}
+          spellCheck={false}
+        />
+      </label>
+      <button className="pill" type="submit" disabled={!draftOk}>
+        Add
+      </button>
+      {draft !== '' && !draftOk && <span className="muted">A capture ID is 32 hex characters.</span>}
+    </form>
+  )
+
+  if (ids.length < 2) {
     return (
       <>
         {head}
         <p className="panel empty">
-          Comparing needs two finished captures from this session. {finished.length === 1 ? 'You have one.' : 'You have none yet.'}
+          Comparing needs two finished captures. {ids.length === 1 ? 'You have one.' : 'You have none yet.'} Run captures
+          here, or add ones saved by the CLI.
         </p>
+        {addForm}
       </>
     )
+  }
+
+  const optionLabel = (id: string) => {
+    const s = finished.find((x) => x.capture_id === id)
+    return s
+      ? `${id.slice(0, 8)} · PID ${s.config.pid} · ${s.config.mode} · ${timeAgo(s.created_at, nowMs)}`
+      : `${id.slice(0, 8)} · added by ID`
   }
 
   const picker = (label: string, value: string | null, onChange: (id: string) => void) => (
     <label className="field">
       <span>{label}</span>
       <select className="input mono compare-select" value={value ?? ''} onChange={(e) => onChange(e.target.value)}>
-        {finished.map((s) => (
-          <option key={s.capture_id} value={s.capture_id}>
-            {s.capture_id.slice(0, 8)} · PID {s.config.pid} · {s.config.mode} · {timeAgo(s.created_at, nowMs)}
+        {ids.map((id) => (
+          <option key={id} value={id}>
+            {optionLabel(id)}
           </option>
         ))}
       </select>
@@ -150,6 +211,7 @@ export function CompareView({ history, nowMs }: Props) {
   return (
     <>
       {head}
+      {addForm}
 
       <div className="capture-bar">
         {picker('Baseline · A', baselineId, setBaselineId)}
@@ -198,11 +260,42 @@ export function CompareView({ history, nowMs }: Props) {
       ) : (
         <>
           <section className="panel" aria-label="Differential flamegraph">
-            <p className="muted compare-legend">
-              B's profile · {result.candidate_total_samples.toLocaleString('en-US')} samples (A had{' '}
-              {result.baseline_total_samples.toLocaleString('en-US')})
-            </p>
-            {tree && <Flamegraph profile={tree} blockerLabels={NO_BLOCKERS} focus={null} />}
+            <div className="compare-legend">
+              <span className="muted">
+                Width: {side === 'candidate' ? 'B' : 'A'} · {result.mode} · A {fmtInt(result.baseline_samples)} samples · B{' '}
+                {fmtInt(result.candidate_samples)} samples
+              </span>
+              <span className="legend">
+                <span className="swatch" style={{ background: diffColor(1, 1) }} /> grew in B
+              </span>
+              <span className="legend">
+                <span className="swatch" style={{ background: diffColor(-1, 1) }} /> shrank in B
+              </span>
+              <span className="legend">
+                <span className="swatch" style={{ background: diffColor(0, 1) }} /> under ±{NOISE_PP} pp
+              </span>
+              <span className={regressed.size ? 'delta-up' : 'muted'}>
+                {regressed.size} {regressed.size === 1 ? 'regression' : 'regressions'}
+              </span>
+              <span className="spacer" />
+              <div role="group" aria-label="Frame width" className="pills">
+                <button className="pill" aria-pressed={side === 'candidate'} onClick={() => setSide('candidate')}>
+                  Width: B
+                </button>
+                <button className="pill" aria-pressed={side === 'baseline'} onClick={() => setSide('baseline')}>
+                  Width: A
+                </button>
+              </div>
+            </div>
+            {tree && (
+              <Flamegraph
+                profile={tree}
+                blockerLabels={NO_BLOCKERS}
+                focus={focus}
+                colorFor={colorFor}
+                describe={describe}
+              />
+            )}
           </section>
 
           <section className="panel" aria-label="Biggest changes">
@@ -222,8 +315,17 @@ export function CompareView({ history, nowMs }: Props) {
                   </thead>
                   <tbody>
                     {changed.slice(0, TOP_ROWS).map((r) => (
-                      <tr key={r.name}>
-                        <td className="mono">{r.name}</td>
+                      <tr key={r.name} className={regressed.has(r.name) ? 'row-regressed' : undefined}>
+                        <td className="mono">
+                          <button
+                            className="link-button mono"
+                            title="Zoom the graph to this function"
+                            onClick={() => setFocus(pathTo(result.stacks, r.name))}
+                          >
+                            {regressed.has(r.name) && <span aria-label="Regression">▲ </span>}
+                            {r.name}
+                          </button>
+                        </td>
                         <td className="mono num">{r.baseline.toFixed(1)}%</td>
                         <td className="mono num">{r.candidate.toFixed(1)}%</td>
                         <td className={`mono num ${deltaClass(r.delta)}`}>{fmtPp(r.delta)}</td>
@@ -233,7 +335,10 @@ export function CompareView({ history, nowMs }: Props) {
                 </table>
               </div>
             )}
-            <p className="footnote">Shares are percent of each capture's samples, not CPU time.</p>
+            <p className="footnote">
+              Shares are percent of each capture's samples, not CPU time. ▲ marks a regression: self share up{' '}
+              {NOISE_PP} pp or more. Click a function to zoom to it.
+            </p>
           </section>
         </>
       )}

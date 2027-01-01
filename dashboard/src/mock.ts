@@ -6,10 +6,12 @@
 
 import { ApiError, type Api } from './api'
 import {
+  SCHEMA_VERSION,
   TERMINAL_STATUSES,
   type BlockerFinding,
   type CaptureConfig,
   type CaptureSummary,
+  type Frame,
   type ProfileNode,
   type StackDelta,
   type StackKind,
@@ -39,6 +41,13 @@ const regress = (lines: [string, number][]): [string, number][] =>
     stack.endsWith('time.sleep') ? Math.round(n * 1.7) : stack.includes('sum_of_squares') ? Math.round(n * 0.6) : n,
   ])
 
+// 'work (app.py:9)' -> Frame without the line, as the server sends for
+// comparisons (lines are dropped so an edit above a function still matches).
+function parseLabel(label: string): Frame {
+  const m = /^(.*) \((.*?)(?::\d+)?\)$/.exec(label)
+  return m ? { function_name: m[1], file_path: m[2], line_number: null } : { function_name: label, file_path: null, line_number: null }
+}
+
 function diffFolded(base: [string, number][], cand: [string, number][]): StackDelta[] {
   const total = (lines: [string, number][]) => lines.reduce((sum, [, n]) => sum + n, 0)
   const bt = total(base)
@@ -51,7 +60,7 @@ function diffFolded(base: [string, number][], cand: [string, number][]): StackDe
     const baseline_share = bt ? baseline_count / bt : 0
     const candidate_share = ct ? candidate_count / ct : 0
     return {
-      stack: stack.split(';'),
+      frames: stack.split(';').map(parseLabel),
       baseline_count,
       candidate_count,
       baseline_share,
@@ -233,9 +242,11 @@ export const mockApi: Api = {
     const sum = (lines: [string, number][]) => lines.reduce((t, [, n]) => t + n, 0)
     return {
       ...req,
-      baseline_total_samples: sum(base),
-      candidate_total_samples: sum(cand),
-      stacks: diffFolded(base, cand),
+      mode: 'wall',
+      baseline_samples: sum(base),
+      candidate_samples: sum(cand),
+      stacks: diffFolded(base, cand).sort((x, y) => Math.abs(y.delta_share) - Math.abs(x.delta_share)),
+      schema_version: SCHEMA_VERSION,
     }
   },
   foldedUrl: () => '#',
