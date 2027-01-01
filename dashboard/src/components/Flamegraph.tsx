@@ -178,7 +178,7 @@ export function Flamegraph({ profile, blockerLabels, focus, colorFor, describe, 
           <input
             className="input"
             type="search"
-            placeholder="Search function or file"
+            placeholder="Highlight function or file"
             value={term}
             onChange={(e) => setTerm(e.target.value)}
             onKeyDown={(e) => e.key === 'Escape' && setTerm('')}

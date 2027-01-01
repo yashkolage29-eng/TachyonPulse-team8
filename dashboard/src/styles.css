@@ -696,6 +696,39 @@ button:disabled {
     width: min(320px, 100%);
 }
 
+/* Thread and function filters (FilterBar.tsx) */
+.filter-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+}
+
+.filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.filter-label {
+    width: 72px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.filter-input {
+    width: min(300px, 100%);
+}
+
+/* The panel is already --tile, so a pressed pill needs a lighter fill to show. */
+.filter-bar .pill[aria-pressed='true'] {
+    background: var(--chip);
+}
+
 .flame-host {
     width: 100%;
     overflow: hidden;
