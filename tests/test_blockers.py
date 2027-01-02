@@ -62,3 +62,22 @@ def test_candidate_is_not_reported_before_threshold():
     a=AsyncAnalyzer(threshold_ms=20,sample_rate_hz=100)
     a.observe(sample(0)); a.observe(sample(10_000_000))
     assert a.finish()==[]
+
+def test_blocker_is_kept_after_the_stack_moves_on():
+    a=AsyncAnalyzer(threshold_ms=20,sample_rate_hz=100)
+    for t in (0,10_000_000,20_000_000): a.observe(sample(t,kind="thread"))
+    a.observe(sample(30_000_000,kind="thread",leaf="select"))
+    [f]=a.finish()
+    assert f.frames[-1].function_name=="blocked"
+    assert f.observed_span_ns==20_000_000
+
+def test_repeated_blocker_runs_merge_into_one_finding():
+    a=AsyncAnalyzer(threshold_ms=20,sample_rate_hz=100)
+    for t in (0,10_000_000,20_000_000): a.observe(sample(t,kind="thread"))
+    for t in (100_000_000,110_000_000,120_000_000,130_000_000):
+        a.observe(sample(t,kind="thread"))
+    [f]=a.finish()
+    assert f.observed_span_ns==30_000_000
+    assert "longest of 2 run(s)" in f.evidence
+    assert a.finish()[0].evidence==f.evidence
+
